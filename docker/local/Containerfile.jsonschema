@@ -1,6 +1,6 @@
 # LOCAL ADDITION (not upstream). Adds jsonschema to an EXISTING Strata image without rebuilding the engine, so
-# response_format json_schema answers are checked against their schema (serve/structured.py).
-# The main Dockerfile has the same step, so a full rebuild includes it too.
+# response_format json_schema answers are checked against their schema (terminal/serve/structured.py).
+# tools/docker/Dockerfile.src has the same step, so a full rebuild includes it too.
 #
 #   podman build -t strata:latest -f docker/local/Containerfile.jsonschema docker/local
 #

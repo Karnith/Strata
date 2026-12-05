@@ -1,0 +1,88 @@
+# Qwen4-35B-A3B for the story engine (storyaiapp). Not for coding: that stays on strata_latest (docker-compose.yml).
+#
+# ONE CONTAINER AT A TIME. Both use the RTX 4090. Stop the other one first:
+#   podman stop -t 120 strata_latest
+#   docker-compose -f docker-compose.qwen4.yml up -d --build
+#   podman logs -f strata_qwen4        # the first start downloads the model into strata-qwen4-data
+# And back:
+#   podman stop -t 120 strata_qwen4
+#   podman start strata_latest
+#
+# Kept apart from the Flash-Next setup:
+#   - its own Compose project (name: below), so up/down/--remove-orphans never see strata_latest;
+#   - its own data volume, strata-qwen4-data: the model, presets, tuning and key live there. It never mounts
+#     strata-data or llm-models;
+#   - its own image tag, localhost/strata-qwen4, so a build never replaces strata:latest;
+#   - its own container name and port (8090; strata_latest is 8089).
+#
+# Image: Strata's published 0.2.28 CUDA 13 image. It carries the signed Qwen4 engine (component strata-q4-lite),
+# which tools/docker/Dockerfile.src does not build. docker/local/Containerfile.jsonschema adds jsonschema on top.
+name: strata-qwen4
+services:
+  strata_qwen4:
+    image: localhost/strata-qwen4:0.2.28
+    build:
+      context: docker/local
+      dockerfile: Containerfile.jsonschema
+      args:
+        BASE: ghcr.io/niko1221/strata:0.2.28-cuda13
+    container_name: strata_qwen4
+    devices:
+      - "nvidia.com/gpu=all"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              # device_ids: ["0"]
+              count: 1
+              capabilities: [gpu]
+    stop_grace_period: 2m
+    shm_size: 2gb # Podman's default is 64 MB
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "0.0.0.0:8090:8080"
+    volumes:
+      - strata-qwen4-data:/data
+    environment:
+      FAMILY: qwen4-35b-a3b
+      # Strata's own builds: Compact (11.49 GB), Balanced (22.64 GB), Ultra (28.08 GB). Only these .strata builds
+      # answer several requests at once; Unsloth's GGUF builds answer one at a time.
+      MODEL: Balanced
+      # Story prompts stay flat at about 25,000 tokens (storyaiapp R-027) plus the reply: 48K leaves room.
+      CONTEXT: "49152"
+      # Strata's own rule for Balanced on a 24 GB card (qwen4_family.parallel_for, computed, not measured):
+      # 4 slots at 32K, 3 at 48K or 64K, 2 at 128K. More than that moves some experts to RAM and every reply slows.
+      PARALLEL: "3"
+      VISION: "off"
+      # MTP drafts only while one request is active; with two or more at once it is not used.
+      DRAFTING: mtp
+      # Loop (2 steps) runs one request at a time and turns the drafter off: kept off for the story engine.
+      LOOP: "off"
+      GPU: "0"
+      # No STRATA_SET to start with. From the Flash-Next setup (docker-compose.yml):
+      # - vram-reserve-mib=1300 fixed a Flash-Next stall (2026-11-20, at 484 MiB free). The Qwen4 engine is a different
+      #   program with its own 640 MiB floor, and Strata's slot rule counts that floor: 1300 would leave about 0.64 GiB
+      #   less, enough to push the third slot's share of experts to RAM. Turn it on if this engine stalls:
+      #   STRATA_SET: "vram-reserve-mib=1300"
+      # - conversation-cache-mib: the Qwen4 engine accepts it and ignores it (it cannot set a conversation aside).
+      # - resident-experts and STRATA_ROUTE_TAIL_SKIP: Flash-Next engine settings; the released Qwen4 engine stops with
+      #   exit 2 on a flag it does not know.
+      # strata_prefix / strata_checkpoint are not passed to this engine (terminal/serve/server.py, sampling_keys):
+      # a slot reuses its cache only when the new prompt extends what the slot already holds.
+      #STRATA_SET: ""
+      API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
+      NVIDIA_VISIBLE_DEVICES: 0
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # Pin enumeration to PCI bus order so device 0 is always the card in the
+      # top CPU-attached slot (4090 @ 01:00.0), never the GTX 970 (@ 07:00.0).
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: 0
+      #TUNE: "quick"
+
+volumes:
+  strata-qwen4-data:
+    name: strata-qwen4-data
