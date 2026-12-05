@@ -1,0 +1,532 @@
+{
+  "syntax_valid": true,
+  "declared_test_methods": 0,
+  "imports": [
+    "json",
+    "re",
+    "typing",
+    "unittest"
+  ],
+  "standard_library_only": true,
+  "generated_tests": {
+    "returncode": 0,
+    "ran": null,
+    "output_tail": ""
+  },
+  "required_functions": {
+    "fit_output": false,
+    "parse_sse": false,
+    "auth_headers": false
+  },
+  "independent_checks": {
+    "passed": 0,
+    "total": 101,
+    "failures": [
+      {
+        "name": "budget_unlimited_64_0_None",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_64_0_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_64_0_-1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_exact_64_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_reject_64_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_fit_64_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_64_32_None",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_64_32_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_64_32_-1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_exact_64_32",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_reject_64_32",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_fit_64_32",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_64_55_None",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_64_55_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_64_55_-1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_exact_64_55",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_reject_64_55",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_fit_64_55",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_None_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_None_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_0_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_0_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_-1_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_-1_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_1_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_1_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_64000_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_64_64000_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_32768_0_None",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_32768_0_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_32768_0_-1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_exact_32768_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_reject_32768_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_fit_32768_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_32768_16384_None",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_32768_16384_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_32768_16384_-1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_exact_32768_16384",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_reject_32768_16384",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_fit_32768_16384",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_32768_32759_None",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_32768_32759_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_32768_32759_-1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_exact_32768_32759",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_reject_32768_32759",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_fit_32768_32759",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_None_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_None_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_0_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_0_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_-1_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_-1_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_1_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_1_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_64000_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_32768_64000_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_131072_0_None",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_131072_0_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_131072_0_-1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_exact_131072_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_reject_131072_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_fit_131072_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_131072_65536_None",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_131072_65536_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_131072_65536_-1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_exact_131072_65536",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_reject_131072_65536",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_fit_131072_65536",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_131072_131063_None",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_131072_131063_0",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_unlimited_131072_131063_-1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_exact_131072_131063",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_reject_131072_131063",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_fit_131072_131063",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_None_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_None_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_0_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_0_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_-1_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_-1_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_1_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_1_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_64000_False",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "budget_no_room_131072_64000_True",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "original_32k_request_rejected",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "original_128k_request_fits",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "negative_prompt",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "zero_context",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_utf8_fragment_size_1",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_utf8_fragment_size_2",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_utf8_fragment_size_3",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_utf8_fragment_size_7",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_utf8_fragment_size_31",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_utf8_fragment_size_427",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_tool_fragments",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_missing_done",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_bad_json",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "sse_error_object",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "auth_none",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "auth_empty",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      },
+      {
+        "name": "auth_key",
+        "passed": false,
+        "error": "TypeError: 'NoneType' object is not callable"
+      }
+    ]
+  }
+}

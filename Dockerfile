@@ -96,6 +96,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certifi
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 COPY --from=terminal /opt/strata/terminal /opt/strata/terminal
 COPY --from=terminal /opt/strata/seed /opt/strata/seed
+# LOCAL ADDITION (not upstream): jsonschema for the Terminal's bundled Python, so response_format json_schema answers are
+# checked against their schema (serve/structured.py); without it only "one JSON object" is checked. Added after the
+# locked bundle, so packaging/locks and package_terminal.py's lock check are untouched. Same step: docker/local/Containerfile.jsonschema
+RUN /opt/strata/terminal/python/bin/python3 -m pip install --no-cache-dir --only-binary=:all: --no-warn-script-location "jsonschema>=4.23,<5" \
+ && /opt/strata/terminal/python/bin/python3 -c "import importlib.metadata as m, jsonschema, referencing; print('jsonschema', m.version('jsonschema'))"
 COPY --from=engine-build /engine/ /opt/strata/components/engine/
 COPY docker/entrypoint.sh docker/healthcheck.sh /opt/strata/
 COPY docker/strata-wrapper.sh /usr/local/bin/strata

@@ -2,6 +2,10 @@
 # first start (inside the container or on the /data volume).
 .git
 
+# Local Compose credentials stay outside the image.
+.env
+.env.*
+
 # local Python environment (rebuilt in the image)
 .venv/
 __pycache__/

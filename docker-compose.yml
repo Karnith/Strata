@@ -1,0 +1,70 @@
+# Run from this directory: podman compose up -d --build
+# The downloaded GGUF shards must already be in llm-models under
+# Qwen3.8-Flash-Next/IQ3_XXS/.
+services:
+  strata_latest:
+    image: strata:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CUDA_ARCHITECTURES: "89" # RTX 4090; change for a different GPU.
+        STRATA_COMMIT: "${STRATA_COMMIT:?Set STRATA_COMMIT to the output of git rev-parse HEAD}"
+    container_name: strata_latest
+    devices:
+      - "nvidia.com/gpu=all"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              # device_ids: ["0"]
+              count: 1
+              capabilities: [gpu]
+    stop_grace_period: 2m
+    shm_size: 2gb # missing; Podman's default is 64 MB
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "0.0.0.0:8089:8080"
+    volumes:
+      - llm-models:/models
+      - strata-data:/data
+    environment:
+      PARALLEL: "2"
+      FAMILY: qwen
+      MODEL: IQ3_XXS
+      CONTEXT: "204800"
+      # Pictures off (was cpu; backup: docker-compose.yml.before-vision-off.bak).
+      # The CPU reader used ~1 GB of RAM in the WSL VM and no VRAM reserve.
+      VISION: "off"
+      GPU: "0"
+      GGUF_DIR: /models/Qwen3.8-Flash-Next/IQ3_XXS
+      # Low-RAM mode. LOW_RAM is from the 0.1.x image and is ignored here (docs/DOCKER.md,
+      # "From the older image"). This passes the engine flag setup writes for that mode:
+      # only the experts the GPU does not hold are copied into RAM.
+      # STRATA_ROUTE_TAIL_SKIP=0: never skip low-ranked missed experts. The engine
+      # turns the skip on (rank 7) by itself with one slot; this keeps it off always.
+      # vram-reserve-mib=1300: 600 MiB more than the default 700, so requests start
+      # with about 1 GiB of VRAM free (a stall on 2026-11-20 began at 484 MiB free).
+      # conversation-cache-mib=1024: a fixed 1 GiB conversation cache (about three 259 MiB
+      # snapshots). Unset, the engine sizes it from the RAM free at start and turned it off
+      # ("skip parking ... exceeds available budget"). Backup: docker-compose.yml.before-conv-cache.bak
+      STRATA_SET: "resident-experts=on STRATA_ROUTE_TAIL_SKIP=0 vram-reserve-mib=1300 conversation-cache-mib=1024"
+      API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
+      NVIDIA_VISIBLE_DEVICES: 0
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # Pin enumeration to PCI bus order so device 0 is always the card in the
+      # top CPU-attached slot (4090 @ 01:00.0), never the GTX 970 (@ 07:00.0).
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: 0
+      #TUNE: "quick"
+
+volumes:
+  llm-models:
+    external: true
+    name: llm-models
+  strata-data:
+    name: strata-data

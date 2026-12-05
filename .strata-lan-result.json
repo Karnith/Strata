@@ -1,0 +1,7 @@
+﻿{
+    "success":  true,
+    "removed":  false,
+    "port":  8089,
+    "subnet":  "192.168.1.0/24",
+    "completed_at":  "2026-10-08T16:58:59.3748621-07:00"
+}

@@ -1,0 +1,11 @@
+# LOCAL ADDITION (not upstream). Adds jsonschema to an EXISTING Strata image without rebuilding the engine, so
+# response_format json_schema answers are checked against their schema (serve/structured.py).
+# The main Dockerfile has the same step, so a full rebuild includes it too.
+#
+#   podman build -t strata:latest -f docker/local/Containerfile.jsonschema docker/local
+#
+# Building does not touch a running container; the container uses the new image only after it is recreated.
+ARG BASE=strata:latest
+FROM ${BASE}
+RUN /opt/strata/terminal/python/bin/python3 -m pip install --no-cache-dir --only-binary=:all: --no-warn-script-location "jsonschema>=4.23,<5" \
+ && /opt/strata/terminal/python/bin/python3 -c "import importlib.metadata as m, jsonschema, referencing; print('jsonschema', m.version('jsonschema'))"
