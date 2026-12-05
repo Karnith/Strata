@@ -1,0 +1,11 @@
+{
+  "cpu": "13th Gen Intel(R) Core(TM) i9-13900KF",
+  "physical_cpu_cores": 24,
+  "logical_cpu_threads": 32,
+  "installed_ram_gib": 63.79,
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "nvidia_driver": "581.80",
+  "gpu_power_limit_w": 315,
+  "platform": "Windows host, Podman WSL2, Linux CUDA container",
+  "scope": "Local benchmark; no results published"
+}

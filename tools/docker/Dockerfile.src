@@ -146,6 +146,11 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates libgomp1 libatomic1 libnuma1 zlib1g \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 COPY --from=terminal /opt/strata/terminal /opt/strata/terminal
+# LOCAL ADDITION (not upstream): jsonschema for the Terminal's bundled Python, so response_format json_schema answers are
+# checked against their schema (terminal/serve/structured.py); without it only "one JSON object" is checked. Added after the
+# locked bundle, so the package locks are untouched. Same step for an existing image: docker/local/Containerfile.jsonschema
+RUN /opt/strata/terminal/python/bin/python3 -m pip install --no-cache-dir --only-binary=:all: --no-warn-script-location "jsonschema>=4.23,<5" \
+ && /opt/strata/terminal/python/bin/python3 -c "import importlib.metadata as m, jsonschema, referencing; print('jsonschema', m.version('jsonschema'))"
 COPY --from=engine-build /engine/ /opt/strata/components/engine/
 COPY --from=engine-build /shapes/ /opt/strata/components/shapes/
 COPY tools/docker/entrypoint.sh tools/docker/healthcheck.sh /opt/strata/

@@ -1,0 +1,53 @@
+# Run from this directory: podman compose up -d --build
+# The downloaded GGUF shards must already be in llm-models under
+# Qwen3.8-Flash-Next/IQ3_XXS/.
+services:
+  strata:
+    image: strata:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CUDA_ARCHITECTURES: "89" # RTX 4090; change for a different GPU.
+    container_name: strata
+    devices:
+      - "nvidia.com/gpu=all"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              # device_ids: ["0"]
+              count: 1
+              capabilities: [gpu]
+    stop_grace_period: 60s
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "0.0.0.0:8089:8080"
+    volumes:
+      - llm-models:/models
+      - strata-data:/data
+    environment:
+      FAMILY: qwen
+      MODEL: IQ3_XXS
+      CONTEXT: "204800"
+      GPU: "0"
+      GGUF_DIR: /models/Qwen3.8-Flash-Next/IQ3_XXS
+      LOW_RAM: "on"
+      API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
+      NVIDIA_VISIBLE_DEVICES: 0
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # Pin enumeration to PCI bus order so device 0 is always the card in the
+      # top CPU-attached slot (4090 @ 01:00.0), never the GTX 970 (@ 07:00.0).
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: 0
+
+volumes:
+  llm-models:
+    external: true
+    name: llm-models
+  strata-data:
+    name: strata-data
