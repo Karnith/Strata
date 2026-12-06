@@ -58612,6 +58612,43 @@
    "default": "on on Xe2 (unset, or any value not starting with 0)"
   },
   {
+   "name": "STRATA_Q4_SLOT_CKPT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/q4lite/q4_main.cpp",
+     "line": 638,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/STORY_ENGINE_PLAN.md:148",
+    "docs/STORY_ENGINE_PLAN.md:228",
+    "docs/STORY_ENGINE_PLAN.md:229"
+   ],
+   "first_commit": "f5e2eeeb53",
+   "first_date": "2026-12-05",
+   "since": null,
+   "last_commit": "f5e2eeeb53",
+   "last_date": "2026-12-05",
+   "status": "opt-in",
+   "owner": "story-engine fork",
+   "note": "Checkpoints kept per batch slot by strata-q4-lite (Qwen4), for prompts that share their start with an earlier one (docs/STORY_ENGINE_PLAN.md, phase 4). 0 or unset = off; --slot-ckpt N overrides it.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q4_STAGE_PROF",
    "backends": [
     "sycl"
