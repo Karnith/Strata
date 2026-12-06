@@ -468,10 +468,34 @@ so moving a stream mid-answer would not help; where a request starts does.
   session's. Without the cache, nothing changes. `slot_sessions.solo_alone` and `StrataEngine._session_solo`.
 - **Checked:** the unit tests in `terminal/serve/test_slot_sessions.py`: an alone request takes slot 0 from another
   session with the switch and the cache; without either, the phase 1b rule as before; never while slot 0 is busy.
-- **Estimate, not measured:** her mind and the narrator at about 160 instead of 100 tok/s would save about 290 s over
-  Q4E's 10 turns (about 29 s a turn against a 125 s median), less the reading after each restore from the cache.
-- **Measured next:** one replay of turns 60 to 69 with it on: turn times, the tok/s of her mind and the narrator, their
-  `cached_tokens` (a restore from the cache may share less than the session's own slot did), and the trace's `alone`.
+- **Measured (2026-12-05, RTX 4090, Balanced, 3 slots, int8 KV, prefix cache 8 GB):** storyaiapp's replay Q4F
+  (turns 60 to 69, phase 8 on) against Q4E (the same turns, phase 8 off). Q4F differs in two more ways: the story
+  reached its ending at turn 68, so 9 turns were played and turn 68 includes the last pages, and the kept notes'
+  mending call quoted its notes (a handful of short calls a run). From storyaiapp's figures:
+
+  | | Q4E | Q4F |
+  |---|---|---|
+  | Turn, median and longest | 125 s, 181 s | 95 s, 161 s |
+  | First words, median | 55 s | 27 s |
+  | Kept notes' update, median | 34 s | 18 s |
+  | Her mind's `cached_tokens` share | 81% | 86% |
+  | The narrator's reply's `cached_tokens` share | 53% | 56% |
+
+  From the server's trace (Q4F: the first 382 of storyaiapp's requests after the switch, the replay's own count):
+
+  | | Q4E | Q4F |
+  |---|---|---|
+  | Her mind: calls on the drafter path | 0 of 62 | 41 of 44 |
+  | Her mind: decode speed, median | 100 tok/s | 154 tok/s |
+  | The narrator: calls on the drafter path | 0 of 26 | 25 of 26 |
+  | The narrator: decode speed, median | 101 tok/s | 159 tok/s |
+  | Tokens made alone in a slot | 70.5% | 6.5% |
+  | Her mind's first token, median | 0.76 s | 0.84 s |
+
+  - The estimate before the run was about 29 s a turn; the median turn fell by 30 s.
+  - A restore from the cache shared as much as the session's own slot had (her mind 80% and 82% of its prompt tokens
+    in the trace, the narrator 72% both times) and cost about 0.1 s more to the first token.
+- **On in the container** since then (`STRATA_Q4_SOLO_ALONE=1`, the compose default).
 
 ### Later, each only if the numbers ask for it
 

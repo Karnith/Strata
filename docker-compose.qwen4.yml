@@ -92,8 +92,8 @@ services:
       STRATA_Q4_DECODE_STEPS: "${STRATA_Q4_DECODE_STEPS:-1}"
       # The fork's phase 8: 1 = with the prefix cache on, a request that is alone takes the single-request way with the MTP drafter
       # (about 160 tok/s) whichever session holds slot 0, instead of its session's own slot (about 100 tok/s); its prompt's start comes
-      # back from the cache. Not measured yet: 0 (off) here. Try: STRATA_Q4_SOLO_ALONE=1 docker-compose -f docker-compose.qwen4.yml up -d
-      STRATA_Q4_SOLO_ALONE: "${STRATA_Q4_SOLO_ALONE:-0}"
+      # back from the cache. On here (measured 2026-12-05: storyaiapp's median turn 125 -> 95 s, docs/STORY_ENGINE_PLAN.md phase 8); 0 = off.
+      STRATA_Q4_SOLO_ALONE: "${STRATA_Q4_SOLO_ALONE:-1}"
       # The fork's trace line (phase 1a): 1 = one line per finished request about its slot (counts, times and hashes,
       # no text) in the server's log, /data/state/strata/runtime/launch-docker.server.log. On here while storyaiapp is tested; 0 = off.
       STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-1}"
