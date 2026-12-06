@@ -81,6 +81,9 @@ services:
       # earlier one reads on from the last checkpoint below the shared part; strata_prefix pins one at the prefix's end
       # and strata_checkpoint false skips the turn checkpoints. From the shell: STRATA_Q4_SLOT_CKPT=3 docker-compose ... up -d
       STRATA_Q4_SLOT_CKPT: "${STRATA_Q4_SLOT_CKPT:-0}"
+      # The fork's trace line (phase 1a): 1 = one line per finished request about its slot (counts, times and hashes,
+      # no text) in the server's log, /data/state/strata/runtime/launch-docker.server.log. 0 = off.
+      STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-0}"
       API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
       NVIDIA_VISIBLE_DEVICES: 0
       NVIDIA_DRIVER_CAPABILITIES: compute,utility

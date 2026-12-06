@@ -1,0 +1,95 @@
+"""serve/test_slot_trace.py - STRATA_SLOT_TRACE (the story-engine fork, phase 1a): one line per request about its slot,
+with counts, times and hashes only; nothing when the variable is not set.
+
+    python -m pytest terminal/serve/test_slot_trace.py
+"""
+from __future__ import annotations
+
+import sys
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from serve import slot_sessions, slot_trace  # noqa: E402
+from serve.server import StrataEngine  # noqa: E402
+
+
+def engine(held):
+    e = object.__new__(StrataEngine)
+    e.batch = len(held)
+    e.slot_held = [list(h) for h in held]
+    e.slot_busy = [False] * len(held)
+    e.slot_used = [0.0] * len(held)
+    e.slot_cv = threading.Condition()
+    return e
+
+
+PROMPT = list(range(1000, 1300))
+RECORD = {"id": "abc123", "reused": 250, "first_engine_token_s": 1.234, "output_tokens": 40, "finish": "stop"}
+
+
+class Off(unittest.TestCase):
+    def test_nothing_unless_asked(self):
+        with mock.patch.object(slot_trace, "ON", False):
+            c = threading.Event()
+            slot_trace.note(c, slot=1)
+            self.assertFalse(hasattr(c, "_strata_trace"))
+            self.assertIsNone(slot_trace.line(c, PROMPT, {}, RECORD))
+
+
+class Why(unittest.TestCase):
+    def test_prefix_empty_other(self):
+        e = engine([PROMPT[:250] + [7, 7], [], [5] * 300])
+        self.assertEqual(slot_trace.why(e, 0, PROMPT, None), {"slot": 0, "why": "prefix", "held": 252, "match": 250})
+        self.assertEqual(slot_trace.why(e, 1, PROMPT, None), {"slot": 1, "why": "empty", "held": 0, "match": 0})
+        self.assertEqual(slot_trace.why(e, 2, PROMPT, None)["why"], "other")
+
+    def test_a_short_match_is_not_a_prefix(self):
+        e = engine([PROMPT[:10] + [9] * 100])
+        self.assertEqual(slot_trace.why(e, 0, PROMPT, None)["why"], "other")
+
+    def test_its_sessions_own_slot(self):
+        e = engine([[], [5] * 300])
+        slot_sessions.table(e).owner[1] = "p1:story"
+        self.assertEqual(slot_trace.why(e, 1, PROMPT, "p1:story")["why"], "session")
+        self.assertEqual(slot_trace.why(e, 1, PROMPT, "p1:narrator")["why"], "other")
+
+
+class TheLine(unittest.TestCase):
+    def test_the_fields_and_no_text(self):
+        with mock.patch.object(slot_trace, "ON", True):
+            c = threading.Event()
+            slot_trace.note(c, wait_ctl=0.5)
+            slot_trace.note(c, slot=2, why="prefix", held=252, match=250, wait_slot=0.0)
+            sampling = {"strata_session": "p1:story", "strata_priority": "background", "reasoning_effort": "low",
+                        "messages": [{"role": "user", "content": "SECRET STORY TEXT"}]}
+            line = slot_trace.line(c, PROMPT, sampling, RECORD)
+        self.assertTrue(line.startswith("[strata] trace: id=abc123 slot=2 why=prefix held=252 match=250 prompt=300 reused=250 "))
+        for part in ("wait_ctl=0.50", "wait_slot=0.00", "first=1.23", "out=40", "finish=stop", "effort=low",
+                     f"head={slot_trace.head_hash(PROMPT, 64)}", f"head1k={slot_trace.head_hash(PROMPT, 1024)}",
+                     "session=p1:story", "priority=background"):
+            self.assertIn(part, line)
+        self.assertNotIn("SECRET", line)
+        self.assertNotIn("1000,1001", line)
+
+    def test_nothing_recorded_still_a_line(self):
+        with mock.patch.object(slot_trace, "ON", True):
+            line = slot_trace.line(threading.Event(), PROMPT, None, {"id": "x"})
+        self.assertIn("slot=- why=- ", line)
+        self.assertIn("session=- priority=-", line)
+
+    def test_the_effort(self):
+        self.assertEqual(slot_trace.effort_of({"reasoning_effort": "high"}), "high")
+        self.assertEqual(slot_trace.effort_of({"chat_template_kwargs": {"reasoning_effort": "medium"}}), "medium")
+        self.assertEqual(slot_trace.effort_of({"chat_template_kwargs": {"enable_thinking": False}}), "none")
+        self.assertEqual(slot_trace.effort_of({}), "-")
+
+    def test_the_hashes_tell_beginnings_apart(self):
+        self.assertEqual(slot_trace.head_hash(PROMPT, 64), slot_trace.head_hash(PROMPT[:64] + [1], 64))
+        self.assertNotEqual(slot_trace.head_hash(PROMPT, 64), slot_trace.head_hash([1] + PROMPT, 64))
+
+
+if __name__ == "__main__":
+    unittest.main()

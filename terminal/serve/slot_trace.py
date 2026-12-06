@@ -1,0 +1,99 @@
+"""serve/slot_trace.py - STRATA_SLOT_TRACE=1: one line per finished request about its slot, with no text of the prompt.
+
+The story-engine fork (docs/STORY_ENGINE_PLAN.md, phase 1a: "a trace line per request").  Off unless the variable is set
+(any value but empty or 0); then the server prints, when a request ends:
+
+    [strata] trace: id=... slot=1 why=prefix held=24812 match=24790 prompt=25034 reused=24790 wait_ctl=0.0 wait_slot=0.0
+                    first=1.42 out=212 finish=stop effort=low head=3f9a12c0 head1k=91bd02aa session=p1:story priority=-
+
+    slot       the batch slot it ran in, "solo" (the single request, slot 0 with the drafter), "-" (none)
+    why        how it got that slot: session (its session's own), prefix (the slot held the start of its prompt),
+               empty, other (a slot holding something else), coalesced (read ahead with another request), solo
+    held       tokens the slot held when it was chosen; match: how many of them begin the prompt
+    prompt     the prompt's tokens; reused: the tokens the engine did not read again (its RESUME / DONE)
+    wait_ctl   seconds waiting for the control lines (one prompt read at a time) before its first read
+    wait_slot  seconds waiting for a free slot
+    first      seconds to the engine's first token; out: tokens made; finish: stop, length, cancel ...
+    effort     the request's reasoning_effort ("none" when thinking is off, "-" when it says nothing)
+    head       a hash of its first 64 tokens; head1k: of its first 1,024 (how it begins, never what it says)
+    session    its strata_session; priority: "background" or "-"
+
+Only counts, times and hashes: a trace can be shared without sharing a story.  Nothing here changes what is served.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+
+ON = os.environ.get("STRATA_SLOT_TRACE", "").strip() not in ("", "0")
+
+
+def head_hash(ids, n: int) -> str:
+    return hashlib.sha1(",".join(str(int(t)) for t in list(ids)[:n]).encode()).hexdigest()[:8]
+
+
+def note(cancel, **kw) -> None:
+    """Record figures on the request (its cancel Event) for its trace line."""
+    if not ON or cancel is None:
+        return
+    t = getattr(cancel, "_strata_trace", None)
+    if t is None:
+        t = {}
+        try:
+            cancel._strata_trace = t
+        except AttributeError:
+            return
+    t.update(kw)
+
+
+def why(engine, slot: int, prompt, session) -> dict:
+    """(The caller holds slot_cv, before the slot is claimed) How the request got `slot`, and what the slot held."""
+    held = list(engine.slot_held[slot]) if slot < len(engine.slot_held) else []
+    match = 0
+    for a, b in zip(held, prompt):
+        if a != b:
+            break
+        match += 1
+    owners = getattr(engine.__dict__.get("slot_sessions"), "owner", None)
+    if session is not None and owners is not None and slot < len(owners) and owners[slot] == session:
+        reason = "session"
+    elif match >= 64:
+        reason = "prefix"
+    elif not held:
+        reason = "empty"
+    else:
+        reason = "other"
+    return {"slot": slot, "why": reason, "held": len(held), "match": match}
+
+
+def effort_of(sampling) -> str:
+    if not isinstance(sampling, dict):
+        return "-"
+    ctk = sampling.get("chat_template_kwargs") if isinstance(sampling.get("chat_template_kwargs"), dict) else {}
+    word = sampling.get("reasoning_effort") or ctk.get("reasoning_effort")
+    if isinstance(word, str) and word:
+        return word
+    if ctk.get("enable_thinking") is False:
+        return "none"
+    return "-"
+
+
+def line(cancel, ids, sampling, record: dict) -> str | None:
+    """The request's trace line, or None (off, or nothing recorded)."""
+    if not ON:
+        return None
+    t = getattr(cancel, "_strata_trace", None) or {}
+    sampling = sampling if isinstance(sampling, dict) else {}
+
+    def num(v, fmt="{:.2f}"):
+        return "-" if v is None else (fmt.format(v) if isinstance(v, float) else str(v))
+    fields = [
+        ("id", record.get("id")), ("slot", t.get("slot", "-")), ("why", t.get("why", "-")), ("held", t.get("held", "-")),
+        ("match", t.get("match", "-")), ("prompt", len(ids)), ("reused", record.get("reused")),
+        ("wait_ctl", t.get("wait_ctl")), ("wait_slot", t.get("wait_slot", 0.0)), ("first", record.get("first_engine_token_s")),
+        ("out", record.get("output_tokens")), ("finish", record.get("finish")), ("effort", effort_of(sampling)),
+        ("head", head_hash(ids, 64)), ("head1k", head_hash(ids, 1024)),
+        ("session", sampling.get("strata_session") or "-"),
+        ("priority", "background" if sampling.get("strata_priority") == "background" else "-"),
+    ]
+    return "[strata] trace: " + " ".join(f"{k}={num(v)}" for k, v in fields)

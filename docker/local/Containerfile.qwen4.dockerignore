@@ -8,3 +8,4 @@
 !terminal/serve/slot_ckpt.py
 !terminal/serve/q4_logprobs.py
 !terminal/serve/slot_priority.py
+!terminal/serve/slot_trace.py

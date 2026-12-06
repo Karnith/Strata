@@ -348,6 +348,7 @@ from serve import slot_sessions  # noqa: E402   (the story-engine fork: strata_s
 from serve import slot_ckpt  # noqa: E402   (the story-engine fork: slot checkpoints on Qwen4)
 from serve import q4_logprobs  # noqa: E402   (the story-engine fork: logprobs on Qwen4)
 from serve import slot_priority  # noqa: E402   (the story-engine fork: strata_priority)
+from serve import slot_trace  # noqa: E402   (the story-engine fork: STRATA_SLOT_TRACE)
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
 from strata_control import tls  # noqa: E402
@@ -2376,8 +2377,10 @@ class StrataEngine:
         reused0 = None      # the first read's reused tokens: a continued leg's count includes this request's own output
         carry = {}          # #1869: the figures of the legs that ended in a hand-back to the solo path (the final DONE adds to them)
         yielded_legs = []    # prompt reads that gave way before producing output
+        ctl_t0 = time.monotonic()                       # (the fork) STRATA_SLOT_TRACE: the wait for the control lines
         ok = yield from self._take_control(cancel, len(prompt), new=True,
                                            prompt=prompt if (COALESCE_PREFILL > 1 and not embeddings) else None)
+        slot_trace.note(cancel, wait_ctl=round(time.monotonic() - ctl_t0, 2))
         if not ok:
             self._release_preslot(cancel)
             return
@@ -2389,6 +2392,7 @@ class StrataEngine:
         pre = getattr(cancel, "_strata_preslot", None)
         if pre is not None:                             # STRATA_COALESCE_PREFILL: a request before this one read the prompt into this slot
             slot, cancel._strata_preslot = pre, None
+            slot_trace.note(cancel, slot=pre, why="coalesced")     # (the fork) STRATA_SLOT_TRACE
         phase = "none"            # solo -> (admit -> slot) ; "done" once the engine has finished with this request
         stop_sent = False
         admission_pending, admission_before = False, None   # the admission's DONE is partial until BADM 0 or BDONE
@@ -2445,6 +2449,7 @@ class StrataEngine:
                     if started is not None:
                         started()
                     phase = "solo"
+                    slot_trace.note(cancel, slot="solo", why="solo")      # (the fork) STRATA_SLOT_TRACE
                     self._ctl_mode, self._ctl_result, self._yielded = "solo", None, None
                     self._ctl_erred = False
                     def others():
@@ -2520,6 +2525,8 @@ class StrataEngine:
                             with self.slot_cv:
                                 slot = pick()
                                 if slot is not None:
+                                    if slot_trace.ON:           # (the fork) STRATA_SLOT_TRACE: what the slot held, before it is claimed
+                                        slot_trace.note(cancel, **slot_trace.why(self, slot, prompt, session))
                                     self.slot_busy[slot] = True
                                     self.slot_claims.add(slot)
                                     self._session_claim(slot, session)
@@ -2527,6 +2534,7 @@ class StrataEngine:
                                         admit_wait = False
                                         self.admitting = max(0, self.admitting - 1)
                                         slot_priority.slot_wait(self, cancel, -1)     # (the fork)
+                                        slot_trace.note(cancel, wait_slot=round(time.monotonic() - admit_since, 2))
                                         if slot_priority.is_background(cancel) and time.monotonic() - admit_since >= 1.0:
                                             print(f"[strata] priority: a background request waited {time.monotonic() - admit_since:.1f} s "
                                                   f"for slot {slot}", flush=True)
@@ -7172,6 +7180,9 @@ class Service:
                             if getattr(self.engine, "ling32_engine", False) is True:       # Ling-3.2-Air: the memory tier's numbers of this request (serve/ling32_kind.py stats_view)
                                 record["ling32"] = ling32_kind.stats_view(getattr(self.engine, "info", None), last, getattr(self.engine, "stat", None))["last_request"]
                             self.history.append(record)
+                            trace = slot_trace.line(cancel, ids, sampling, record)   # (the fork) STRATA_SLOT_TRACE (serve/slot_trace.py)
+                            if trace:
+                                print(trace, flush=True)
                             if not admission_rejected:                  # #3040: a refused admission did no work
                                 t = self.totals
                                 t["requests"] += 1

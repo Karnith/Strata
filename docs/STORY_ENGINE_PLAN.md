@@ -105,6 +105,18 @@ fields for clients that can send them. storyaiapp now sends one (see 1b), so it 
 - **A trace line per request** (no story text, only counts and hashes): the slot chosen and why, the tokens held
   and reused, the prompt's length, the effort, a hash of how it begins, the wait for a slot. Built first, since
   phase 0 and every later measurement read it.
+  - **Built (2026-12-05), off unless asked:** `STRATA_SLOT_TRACE=1` (in the container:
+    `STRATA_SLOT_TRACE=1 docker-compose -f docker-compose.qwen4.yml up -d`). The code is
+    `terminal/serve/slot_trace.py`. Each finished request writes one line in the server's log (in the container,
+    `/data/state/strata/runtime/launch-docker.server.log`), for example:
+    `[strata] trace: id=… slot=1 why=prefix held=24812 match=24790 prompt=25034 reused=24790 wait_ctl=0.00
+    wait_slot=0.00 first=1.42 out=212 finish=stop effort=low head=3f9a12c0 head1k=91bd02aa session=p1:story
+    priority=-`.
+  - `why` is one of: `session` (its session's own slot), `prefix` (the slot held at least 64 tokens of the
+    prompt's start), `empty`, `other`, `coalesced` (read ahead with another request) or `solo`.
+  - `head` and `head1k` hash the first 64 and 1,024 tokens, so they show how a prompt begins, never what it says.
+  - **Checked:** the unit tests, and the lines the server's own fake-engine tests print (the slot and the solo
+    path). Not yet checked on the container.
 - **Measured** with storyaiapp unchanged: phase 0's replay with the setting off, then on.
 
 **1b. Request fields**, for clients that can send them:
