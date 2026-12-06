@@ -7,3 +7,4 @@
 !docker/local/install_q4lite_local.py
 !terminal/serve/slot_ckpt.py
 !terminal/serve/q4_logprobs.py
+!terminal/serve/slot_priority.py

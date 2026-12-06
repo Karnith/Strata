@@ -347,6 +347,7 @@ from serve import qwen4_dialect  # noqa: E402
 from serve import slot_sessions  # noqa: E402   (the story-engine fork: strata_session)
 from serve import slot_ckpt  # noqa: E402   (the story-engine fork: slot checkpoints on Qwen4)
 from serve import q4_logprobs  # noqa: E402   (the story-engine fork: logprobs on Qwen4)
+from serve import slot_priority  # noqa: E402   (the story-engine fork: strata_priority)
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
 from strata_control import tls  # noqa: E402
@@ -468,6 +469,21 @@ try:
 except ValueError:
     ADMIT_SHORT_FIRST = 0
 ADMIT_MAX_WAIT_S = _timeout_env("STRATA_ADMIT_MAX_WAIT_S", 30.0) or 0.0
+
+
+def _admit_ordered(engine, new: bool) -> bool:
+    """Do the waiters for the control lines take them in an order (_admit_turn)?  New ones with STRATA_ADMIT_SHORT_FIRST, and
+    (the story-engine fork) every one once a request was marked strata_priority background (serve/slot_priority.py).
+    Otherwise whoever gets the lock first."""
+    return (new and ADMIT_SHORT_FIRST > 0) or slot_priority.on(engine)
+
+
+def _admit_turn(engine, entry, new: bool) -> bool:
+    """(The caller holds slot_cv) Is it this waiter's turn by that order?  (The fork) a background request gives way to a new
+    request that is not background; then STRATA_ADMIT_SHORT_FIRST's order among new ones (StrataEngine._admit_next)."""
+    if slot_priority.gives_way_ctl(engine, entry, engine.wait_lens):
+        return False
+    return not (new and ADMIT_SHORT_FIRST > 0) or engine._admit_next() is entry
 
 
 VISION_READY_S = _timeout_env("STRATA_VISION_READY_S", 300.0)
@@ -2083,13 +2099,13 @@ class StrataEngine:
                     raise EngineDied("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:
                     turn = after_epoch is None or self.ctl_epoch > after_epoch or self.waiting <= 1
-                    if turn and new and ADMIT_SHORT_FIRST > 0:
-                        turn = self._admit_next() is entry
+                    if turn and _admit_ordered(self, new):
+                        turn = _admit_turn(self, entry, new)
                 left = deadline - time.monotonic() if deadline is not None else 0.5
                 if turn and left > 0 and self.ctl.acquire(timeout=min(0.5, left)):
-                    if new and ADMIT_SHORT_FIRST > 0:
+                    if _admit_ordered(self, new):
                         with self.slot_cv:              # a shorter one came while this one waited in acquire()
-                            first = self._admit_next() is entry
+                            first = _admit_turn(self, entry, new)
                         if not first:
                             self.ctl.release()
                             with self.slot_cv:
@@ -2108,8 +2124,8 @@ class StrataEngine:
                         # notification sent in between is gone.  Read it again under the lock and only wait when this
                         # request still has to.
                         eligible = after_epoch is None or self.ctl_epoch > after_epoch or self.waiting <= 1
-                        if eligible and new and ADMIT_SHORT_FIRST > 0:
-                            eligible = self._admit_next() is entry
+                        if eligible and _admit_ordered(self, new):
+                            eligible = _admit_turn(self, entry, new)
                         if not eligible or not self.alive():
                             self.slot_cv.wait(timeout=min(0.5, max(0, left)))
                 if cancel.is_set():
@@ -2123,7 +2139,7 @@ class StrataEngine:
                 self.waiting = max(0, self.waiting - 1)
                 if entry in self.wait_lens:
                     self.wait_lens.remove(entry)
-                if (previous_waiting > 1 and self.waiting <= 1) or (new and ADMIT_SHORT_FIRST > 0):
+                if (previous_waiting > 1 and self.waiting <= 1) or _admit_ordered(self, new):
                     # a waiter that leaves (cancelled, closed) can make another one the next in turn: tell it
                     self.slot_cv.notify_all()
         with self.slot_cv:
@@ -2197,7 +2213,8 @@ class StrataEngine:
         ordered = [e for e in self.wait_lens if len(e) > 2 and e[2]]
         if not ordered:
             return None
-        return min(ordered, key=lambda e: (0 if e[0] <= ADMIT_SHORT_FIRST or now - e[1] >= ADMIT_MAX_WAIT_S else 1,
+        return min(ordered, key=lambda e: (slot_priority.rank(e, now),      # (the fork) strata_priority: background last (serve/slot_priority.py)
+                                           0 if e[0] <= ADMIT_SHORT_FIRST or now - e[1] >= ADMIT_MAX_WAIT_S else 1,
                                            e[1]))
 
     SOLO_AGAIN_MAX = 2      # how often a request left alone in a slot goes back to the solo path
@@ -2344,6 +2361,10 @@ class StrataEngine:
                 slot_sessions.table(self).on = True
             if cancel is not None:
                 cancel._strata_session = session        # (for _coalesce, which may pick its slot while it waits)
+        if slot_priority.background(sampling) and cancel is not None:   # (the fork) strata_priority: it gives way (serve/slot_priority.py)
+            with self.slot_cv:
+                slot_priority.table(self).on = True
+            cancel._strata_background = True
 
         def leg_keys() -> str:
             """The budget's hold counts what this pass still has: a leg that starts after `out` tokens of it holds the rest (at least one);
@@ -2491,8 +2512,13 @@ class StrataEngine:
                                 raise QueueWaitExpired("the inference queue wait deadline expired; retry later")
                             patience = pick_t0 + self.OWN_SLOT_WAIT_S
                             mine_until = pick_t0 + slot_sessions.WAIT_S     # (the fork) how long it waits for its session's busy slot
+
+                            def pick():     # (the fork; under slot_cv) strata_priority: a background request gives way to one that is not, waiting for a slot
+                                if slot_priority.gives_way_slot(self, cancel, admit_since if admit_wait else None):
+                                    return None
+                                return self.pick_slot(prompt, patience_until=patience, session=session, session_until=mine_until)
                             with self.slot_cv:
-                                slot = self.pick_slot(prompt, patience_until=patience, session=session, session_until=mine_until)
+                                slot = pick()
                                 if slot is not None:
                                     self.slot_busy[slot] = True
                                     self.slot_claims.add(slot)
@@ -2500,6 +2526,10 @@ class StrataEngine:
                                     if admit_wait:
                                         admit_wait = False
                                         self.admitting = max(0, self.admitting - 1)
+                                        slot_priority.slot_wait(self, cancel, -1)     # (the fork)
+                                        if slot_priority.is_background(cancel) and time.monotonic() - admit_since >= 1.0:
+                                            print(f"[strata] priority: a background request waited {time.monotonic() - admit_since:.1f} s "
+                                                  f"for slot {slot}", flush=True)
                                         if PAR_COUNTERS:                # STRATA_PAR_COUNTERS=1: time spent waiting for a free slot
                                             self.par_counters["queued"] += 1
                                             self.par_counters["queue_wait_s"] += time.monotonic() - admit_since
@@ -2507,11 +2537,12 @@ class StrataEngine:
                                 if not admit_wait:          # #1603: counted while it waits for a slot (it holds no
                                     admit_wait, admit_since = True, time.monotonic()   # control lines then)
                                     self.admitting += 1
+                                    slot_priority.slot_wait(self, cancel, +1)         # (the fork)
                             if holding:
                                 self.ctl.release()
                                 holding = False
                             with self.slot_cv:
-                                if self.pick_slot(prompt, patience_until=patience, session=session, session_until=mine_until) is None:
+                                if pick() is None:
                                     if (ENGINE_STALL_S or 0) > 0 and time.monotonic() - admit_since >= ENGINE_STALL_S:
                                         # the stall check of #1317 only watches a request on the control lines; one
                                         # waiting here is covered by looking for a slot nobody owns, and by saying so
@@ -2522,7 +2553,7 @@ class StrataEngine:
                                                   f"for a free slot (busy: {busy}, in use: {sorted(self.slot_claims)}, "
                                                   f"ending: {sorted(self.slot_releasing)}) (issue #1603)", flush=True)
                                     self._reap_orphan_slots()
-                                if self.pick_slot(prompt, patience_until=patience, session=session, session_until=mine_until) is None:
+                                if pick() is None:
                                     wait_remaining = deadline - time.monotonic() if deadline is not None else 1.0
                                     self.slot_cv.wait(timeout=min(1.0, max(0, wait_remaining)))
                             if cancel.is_set():
@@ -2761,6 +2792,7 @@ class StrataEngine:
             if admit_wait:
                 with self.slot_cv:
                     self.admitting = max(0, self.admitting - 1)
+                    slot_priority.slot_wait(self, cancel, -1)     # (the fork)
             # #4451 / #5657: capture this generation's slot tables before checking self.gen == born, after the drains and
             # waits above (a restart advances self.gen before replacing these objects for the new engine's requests)
             busy, claims, held, used, live_slots = (
@@ -6484,6 +6516,7 @@ class Service:
         if not isinstance(req, dict):
             return
         slot_sessions.check_request(req)                # (the fork) a bad strata_session is a 400 too
+        slot_priority.check_request(req)                # (the fork) ... and a bad strata_priority
         lp = req.get("loop_passes")
         if lp is None:
             return

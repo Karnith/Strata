@@ -281,7 +281,33 @@ Answers problem 7.
   foreground first, then in arrival order. A background request is never held back forever: after a set wait it
   counts as foreground. It hooks into the server's admission order (`_admit_next`, which already lets short prompts
   go first when asked).
-- **Measured:** R-011's three entrances, and R-020's three minds on two slots.
+- **Built (2026-12-05), server only. Nothing changes until a request is marked:** `"strata_priority": "background"`
+  on `/v1/chat/completions`, `/v1/responses` and `/v1/messages` (`"foreground"` is the same as no field).
+  `terminal/serve/slot_priority.py` is hooked into the control lines' queue (`_take_control`, `_admit_next`) and
+  the wait for a free slot (`generate_batched`). The tests are in `terminal/serve/test_slot_priority.py`. The rules:
+  - A background request gives way in two places on a batch engine:
+    - the control lines (one prompt read at a time), while a new request that is not background waits for them;
+    - a free slot, while a request that is not background waits for one.
+  - A request without the field is foreground. A client that never sends it (another app on the same server) is
+    served as before. Another client's background work never holds it back.
+  - It gives way for at most `STRATA_PRIORITY_WAIT_S` (60 s) in each place, counted from when it began to wait there.
+    Then it counts as foreground, so it is never held back for good.
+  - Nothing is paused or stopped: a read or a decode already under way goes on. Qwen4's engine finishes any prompt
+    read it has started (it ignores `BYIELD`). So a foreground request waits for that read, then goes first.
+  - With `STRATA_ADMIT_SHORT_FIRST` on, background requests also come last in its order.
+  - A bad value is a 400 before anything is sent. The log notes each background request that waited a second or
+    more for a slot.
+- **Checked:** the unit tests only. **Not yet checked on the container.**
+  - Waiters for the control lines: the user's request goes before two background ones; a request without the
+    field goes before a background one; a background request back from waiting for a slot still gives way.
+  - The 60 s limit; a background request alone; `STRATA_ADMIT_SHORT_FIRST`; no change while nothing is marked.
+  - The slot rule and its count.
+  - Upstream's tests of the queue (`test_admit_order.py`, `test_control_notify.py`) pass unchanged.
+- **storyaiapp:** would mark its background calls (the background update, the cast's minds) `"background"`. Not
+  done yet.
+- **Measured next:**
+  - On the container: a user's request behind three long ones, with the three marked and not marked.
+  - Then R-011's three entrances, and R-020's three minds on two slots.
 
 ### Later, each only if the numbers ask for it
 
@@ -291,6 +317,8 @@ Answers problem 7.
   does.
 - MTP drafting with several requests at once on Qwen4 (problem 8). Hard.
 - Warming the expert cache after a start (problem 12).
+- `BYIELD` in Qwen4's engine: a long prompt read gives way at a chunk boundary to a waiting request, as the Strata
+  engine's does (problem 7). Then a foreground request would not wait for a background read already under way.
 - The effort sentence moved on Qwen4 (problem 2), only if phase 1 does not solve it, and only with quality
   measured, since Qwen4's template is meant to be exact.
 
