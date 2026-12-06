@@ -2,3 +2,6 @@
 *
 !terminal/serve/server.py
 !terminal/serve/slot_sessions.py
+!build-q4lite-fork/strata-q4-lite
+!build-q4lite-fork/BUILD-q4lite.json
+!docker/local/install_q4lite_local.py

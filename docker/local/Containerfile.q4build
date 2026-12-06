@@ -1,0 +1,13 @@
+# LOCAL ADDITION (not upstream). The compiler for the story-engine fork's Qwen4 engine, strata-q4-lite
+# (docs/STORY_ENGINE_PLAN.md, phase 2). CUDA 13.0, as the published 0.1.75.1 package was built
+# (its BUILD.json says "cuda": "13.0"), on Ubuntu 24.04 like the runtime image. Nothing of the tree is copied in:
+# docker/local/build-q4lite.sh mounts engine/ read-only and keeps the build folder in a volume, so a rebuild after an
+# engine change compiles only what changed.
+#
+#   podman build -t localhost/strata-q4build:cuda13.0 -f docker/local/Containerfile.q4build docker/local
+ARG CUDA_IMAGE=docker.io/nvidia/cuda:13.0.0-devel-ubuntu24.04
+FROM ${CUDA_IMAGE}
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends cmake ninja-build file \
+    && rm -rf /var/lib/apt/lists/* \
+    && cmake --version | head -1 && ninja --version && nvcc --version | tail -1

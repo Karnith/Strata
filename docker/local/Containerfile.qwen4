@@ -30,3 +30,12 @@ RUN cd /opt/strata/terminal/serve \
  && cd /opt/strata/terminal \
  && python/bin/python3 -c "import serve.slot_sessions, serve.server; print('fork server ok')"
 
+# The fork's Qwen4 engine (phase 2): docker/local/build-q4lite.sh builds strata-q4-lite into build-q4lite-fork/ first.
+# It is installed as a local package beside the published one and chosen by the shape's pin
+# (docker/local/install_q4lite_local.py); the published package stays in the image.
+COPY build-q4lite-fork/strata-q4-lite build-q4lite-fork/BUILD-q4lite.json docker/local/install_q4lite_local.py /tmp/q4lite/
+RUN cd /tmp/q4lite \
+ && sed -i 's/\r$//' install_q4lite_local.py \
+ && PYTHONPATH=/opt/strata/terminal /opt/strata/terminal/python/bin/python3 install_q4lite_local.py \
+      /tmp/q4lite/strata-q4-lite /tmp/q4lite/BUILD-q4lite.json /opt/strata/components \
+ && rm -rf /tmp/q4lite
