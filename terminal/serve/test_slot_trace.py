@@ -78,7 +78,20 @@ class TheLine(unittest.TestCase):
         with mock.patch.object(slot_trace, "ON", True):
             line = slot_trace.line(threading.Event(), PROMPT, None, {"id": "x"})
         self.assertIn("slot=- why=- ", line)
+        self.assertIn("alone=0 beside=0", line)
         self.assertIn("session=- priority=-", line)
+
+    def test_tokens_alone_and_beside(self):
+        with mock.patch.object(slot_trace, "ON", True):
+            c = threading.Event()
+            for key in ("alone", "alone", "beside", "alone"):
+                slot_trace.count(c, key)
+            line = slot_trace.line(c, PROMPT, {}, RECORD)
+        self.assertIn("out=40 alone=3 beside=1 finish=stop", line)
+        with mock.patch.object(slot_trace, "ON", False):
+            c = threading.Event()
+            slot_trace.count(c, "alone")
+            self.assertFalse(hasattr(c, "_strata_trace"))
 
     def test_the_effort(self):
         self.assertEqual(slot_trace.effort_of({"reasoning_effort": "high"}), "high")

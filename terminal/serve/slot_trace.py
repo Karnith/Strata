@@ -14,6 +14,9 @@ The story-engine fork (docs/STORY_ENGINE_PLAN.md, phase 1a: "a trace line per re
     wait_ctl   seconds waiting for the control lines (one prompt read at a time) before its first read
     wait_slot  seconds waiting for a free slot
     first      seconds to the engine's first token; out: tokens made; finish: stop, length, cancel ...
+    alone      of those, the tokens made in a batch slot while no other slot was busy and nobody waited (where the single
+               request's path, with the MTP drafter, would have been faster); beside: made in a slot beside others.
+               The rest of `out` came from the single request's path
     effort     the request's reasoning_effort ("none" when thinking is off, "-" when it says nothing)
     head       a hash of its first 64 tokens; head1k: of its first 1,024 (how it begins, never what it says)
     session    its strata_session; priority: "background" or "-"
@@ -44,6 +47,20 @@ def note(cancel, **kw) -> None:
         except AttributeError:
             return
     t.update(kw)
+
+
+def count(cancel, key: str) -> None:
+    """Add one to a counter on the request (its cancel Event) for its trace line."""
+    if not ON or cancel is None:
+        return
+    t = getattr(cancel, "_strata_trace", None)
+    if t is None:
+        t = {}
+        try:
+            cancel._strata_trace = t
+        except AttributeError:
+            return
+    t[key] = t.get(key, 0) + 1
 
 
 def why(engine, slot: int, prompt, session) -> dict:
@@ -91,7 +108,8 @@ def line(cancel, ids, sampling, record: dict) -> str | None:
         ("id", record.get("id")), ("slot", t.get("slot", "-")), ("why", t.get("why", "-")), ("held", t.get("held", "-")),
         ("match", t.get("match", "-")), ("prompt", len(ids)), ("reused", record.get("reused")),
         ("wait_ctl", t.get("wait_ctl")), ("wait_slot", t.get("wait_slot", 0.0)), ("first", record.get("first_engine_token_s")),
-        ("out", record.get("output_tokens")), ("finish", record.get("finish")), ("effort", effort_of(sampling)),
+        ("out", record.get("output_tokens")), ("alone", t.get("alone", 0)), ("beside", t.get("beside", 0)),
+        ("finish", record.get("finish")), ("effort", effort_of(sampling)),
         ("head", head_hash(ids, 64)), ("head1k", head_hash(ids, 1024)),
         ("session", sampling.get("strata_session") or "-"),
         ("priority", "background" if sampling.get("strata_priority") == "background" else "-"),

@@ -2710,6 +2710,10 @@ class StrataEngine:
                         live["generated"] = len(out)
                         if live["first_token"] is None:
                             live.update(state="decoding", first_token=first_at or time.time())
+                        if slot_trace.ON:                   # (the fork) STRATA_SLOT_TRACE: a token made alone in a slot, or beside others
+                            with self.slot_cv:
+                                alone = sum(1 for b in self.slot_busy if b) == 1 and self.waiting == 0
+                            slot_trace.count(cancel, "alone" if alone else "beside")
                         if cancel.is_set():
                             if not stop_sent:
                                 self._send_for(born, f"BSTOP {slot}")
