@@ -11,15 +11,26 @@ one-token pass with logprobs), takes the most likely the schema allows (greedy) 
 probabilities renormalised at the request's temperature; top_p and top_k are not applied to this draw), and lets the
 model go on from there.  Greedy, that is the answer a mask on every step would give, as long as an allowed token is
 among the 20; no step the model gets right is touched, so the drafter, the slots and the prefix cache work as before.
-A slip costs the one-token pass and the next pass's read of the answer so far (how long on Qwen4: not measured yet).
-When none of the 20 is allowed, or after MAX_REPAIRS slips, the server writes the shortest way to a valid end itself
-(completed).  A text after the whole answer is not taken either: the answer ends there (counted as one).  The choice
-says what happened:
+A slip costs the probe and the next pass's read of the answer so far (on Qwen4, storyaiapp's decisions: 0 to 0.2 s an
+answer, docs/STORY_ENGINE_PLAN.md).  When none of the 20 is allowed, or after MAX_REPAIRS slips, the server writes the
+shortest way to a valid end itself (completed).  A text after the whole answer is not taken either: the answer ends
+there (counted as one).  The choice says what happened:
 
-    "strata_constrained": {"replaced": 2, "completed": false}
+    "strata_constrained": {"replaced": 1, "completed": false, "replacements": [
+        {"path": "moved[0].about", "at": "value", "logprob": -14.2, "wanted": "ellis_ribs_fine"}]}
 
-The server's log says the same ("[strata] constrained: token N of the reply replaced (...)", counts only), and the
-request's STRATA_SLOT_TRACE line has fixed=N.  An answer cut by max_tokens stays cut (finish_reason "length").
+    path      the value the replaced token is in ("moved[0].about": property names from the top, [i] for an array's
+              items, as strata_value_probs keys them); "$" is the answer itself
+    at        "value", "key" (a key of the object at `path`), "between" (a comma, colon or closing bracket of the
+              object or array at `path`) or "end" (text after the whole answer)
+    logprob   the model's own logprob of the token put in (before temperature); null when the server wrote the end
+              itself or ended the answer there
+    wanted    what the model was writing there: the value or key as far as it had written it and on to its end (the
+              probe reads on greedily, at most PEEK tokens; WANTED_MAX characters, without its quotes), or the
+              slipped token's own text "between" and at the "end".  The answer's text, for the client only: the server's
+              log has counts only
+
+The request's STRATA_SLOT_TRACE line has fixed=N.  An answer cut by max_tokens stays cut (finish_reason "length").
 
 What it holds to: type (object, array, string, integer, number, boolean, null, or a list of them), properties, required,
 additionalProperties (false: only the listed keys), enum and const, items, minItems, maxItems, minimum, maximum,
@@ -40,6 +51,8 @@ from dataclasses import dataclass
 FIELD = "strata_constrained"
 MAX_REPAIRS = 32              # slips in one answer before the server completes it itself
 PROBE_TOP = 20                # the model's most likely tokens read at a slip
+PEEK = 12                     # at a slip in a value or a key, the probe reads on (greedy) this far for `wanted`
+WANTED_MAX = 200              # characters of `wanted`
 WS_RUN = 64                   # blank characters in a row between the parts of the JSON
 UNSUPPORTED = ("anyOf", "oneOf", "allOf", "$ref", "not", "if", "then", "else", "patternProperties", "prefixItems",
                "dependentSchemas", "dependentRequired", "unevaluatedProperties", "unevaluatedItems", "contains",
@@ -244,6 +257,38 @@ class Checker:
             c = self.clone()
             return c._close_scalar() and c.done
         return False
+
+    def where(self) -> tuple[str, str]:
+        """(path, at): the path of the value being written here ("moved[0].about", the property names from the top with
+        [i] for an array's items; "$" for the answer itself) and what comes here: "value", "key" (that object's key),
+        "between" (a comma, a colon or a closing bracket of that object or array) or "end" (after the whole answer)."""
+        if self.done:
+            return "$", "end"
+        path = ""
+        for fr in self.stack:
+            if fr[0] == "O" and fr[2] == "val":
+                path = f"{path}.{fr[4]}" if path else str(fr[4])
+            elif fr[0] == "A" and fr[2] == "val":
+                path = f"{path}[{fr[3]}]"
+        top = self.stack[-1][0]
+        return path or "$", "key" if top == "K" else "between" if top in ("O", "A") else "value"
+
+    def writing(self) -> tuple[str, bytes]:
+        """What is being written here: ("str", the string's or key's text so far, after its quote) or ("raw", the
+        value's text so far: a number's digits, a literal's first letters)."""
+        if self.done:
+            return "raw", b""
+        top = self.stack[-1]
+        if top[0] == "K":
+            return "str", top[2]
+        if top[0] == "S":
+            return "str", b""                          # (a free string's text is not kept)
+        if top[0] == "L":
+            lit, matched = top[1][0][0], top[2]
+            return ("str", lit[1:matched]) if lit.startswith(b'"') and matched else ("raw", lit[:matched])
+        if top[0] == "N":
+            return "raw", top[6]
+        return "raw", b""
 
     # -- one byte
     def _blank(self, b) -> bool:
@@ -702,6 +747,7 @@ class Run:
         self.checker = Checker(schema)
         self.tok, self.stop_ids = tok, set(stop_ids or ())
         self.replaced, self.completed, self.last = 0, False, ""
+        self.replacements: list[dict] = []
         self.rng = random.Random(seed) if seed is not None else random.Random()
 
     def bytes_of(self, t: int) -> bytes:
@@ -721,17 +767,25 @@ class Run:
         return self.checker.allows(self.bytes_of(t))
 
     def result(self) -> dict:
-        return {"replaced": self.replaced, "completed": self.completed}
+        return {"replaced": self.replaced, "completed": self.completed, "replacements": self.replacements}
 
-    def fix(self, engine, prompt, sampling, cancel, lp_k=None, hold_key=None):
-        """The model wrote a token the schema forbids at the end of `prompt`.  Returns (tokens, ended): the tokens to take
-        in its place (the checker has them), and whether the answer is whole there (no more generation)."""
+    def fix(self, engine, prompt, sampling, cancel, slip=None, lp_k=None, hold_key=None):
+        """The model wrote `slip`, a token the schema forbids, at the end of `prompt`.  Returns (tokens, ended): the tokens
+        to take in its place (the checker has them), and whether the answer is whole there (no more generation).  Each
+        call adds an entry to `replacements` (see the module's docstring)."""
         import threading
         self.replaced += 1
+        path, at = self.checker.where()
+        mode, before = self.checker.writing()
+        slip_bytes = self.bytes_of(slip) if slip is not None and slip not in self.stop_ids else b""
+        entry = {"path": path, "at": at, "logprob": None, "wanted": ""}
+        self.replacements.append(entry)
+        if at in ("between", "end"):
+            entry["wanted"] = slip_bytes.decode("utf-8", "replace")[:WANTED_MAX]
         if self.checker.done:                          # the answer was whole and the model went on: it ends there
             self.last = "the answer was whole: it ends there"
             return [], True
-        pick = None
+        pick, temperature = None, float((sampling or {}).get("temperature") or 0)
         if self.replaced <= MAX_REPAIRS:
             probe = threading.Event()
             for key in ("_strata_request_id", "_strata_key"):
@@ -740,14 +794,22 @@ class Run:
             mine = getattr(cancel, "_strata_lp_lines", None)
             solo = getattr(engine, "lp_lines", None)
             ps = {k: v for k, v in (sampling or {}).items() if k != hold_key}
-            ps.update({"logprobs": True, "top_logprobs": PROBE_TOP})
+            # greedy: the probe's tokens after its first are the model's most likely way on (`wanted`); its first
+            # token's logprobs are the model's whatever the temperature, and the pick below draws at the request's own
+            ps.update({"logprobs": True, "top_logprobs": PROBE_TOP, "temperature": 0})
             ps.pop("allowed_token_ids", None)
-            got = None
-            gen = engine.generate(prompt, 1, ps, probe)
+            peek = at in ("value", "key")
+            made = []
+            gen = engine.generate(prompt, PEEK if peek else 1, ps, probe)
             try:
                 for t in gen:
-                    if t is not None:
-                        got = t
+                    if t is None:
+                        continue
+                    made.append(t)
+                    if not peek or t in self.stop_ids or made[0] != slip:
+                        break                          # (a probe that does not repeat the slip says nothing of it)
+                    if heading(mode, before, b"".join(self.bytes_of(x) for x in made if x not in self.stop_ids))[1]:
+                        break
             finally:
                 gen.close()
             lines = getattr(probe, "_strata_lp_lines", None)
@@ -756,19 +818,26 @@ class Run:
                 lines = lines if getattr(lines, "owner", None) is probe else None
                 if solo is not None and getattr(solo, "owner", None) is cancel:
                     engine.lp_lines = solo             # the request's own lines stay the engine's (LogprobEntries reads them)
-            line = next((ln for t, ln in (lines or ()) if t == got), None)
-            cands = parse_lp(line, got) if got is not None else []
+            first = made[0] if made else None
+            line = lines[0][1] if lines and first is not None and lines[0][0] == first else None
+            if peek:
+                follow = made if first == slip else [slip] if slip is not None else []
+                text = heading(mode, before, b"".join(self.bytes_of(x) for x in follow if x not in self.stop_ids))[0]
+                entry["wanted"] = text.decode("utf-8", "replace")[:WANTED_MAX]
+            cands = parse_lp(line, first) if first is not None else []
             allowed = [(i, v) for i, v in cands if self.allows(i)]
             if allowed:
-                temperature = float((sampling or {}).get("temperature") or 0)
                 pick = choose(allowed, temperature, self.rng)
                 own = mine if mine is not None else (solo if getattr(solo, "owner", None) is cancel else None)
                 if lp_k is not None and own is not None:
                     # the request's logprobs: the picked token's entry, from the probe's line (the K most likely there)
                     alts = " ".join(f"{i}:{v:.6f}" for i, v in sorted(cands, key=lambda p: -p[1])[:lp_k])
                     own.append((pick[0], f"LP {pick[1]:.6f} {alts}".rstrip() + "\n"))
+        elif at in ("value", "key"):
+            entry["wanted"] = heading(mode, before, slip_bytes)[0].decode("utf-8", "replace")[:WANTED_MAX]
         if pick is not None:
             t = pick[0]
+            entry["logprob"] = round(pick[1], 4)
             if t in self.stop_ids:
                 self.last = f"the end the schema allows there, logprob {pick[1]:.2f}"
                 return [], True
@@ -784,3 +853,32 @@ class Run:
         self.last = "none of the model's 20 allowed: the shortest valid end written" if self.replaced <= MAX_REPAIRS \
             else f"over {MAX_REPAIRS} replaced: the shortest valid end written"
         return list(self.tok.encode(tail.decode("utf-8", "replace"))), True
+
+
+def heading(mode: str, before: bytes, data: bytes) -> tuple[bytes, bool]:
+    """The value or key the model was writing: `before` (what of it the checker had taken) and `data` (the model's
+    bytes from the slip on), up to its end: a string's closing quote ("str", or "raw" text that opens with a quote),
+    else a comma, a closing bracket or a line end.  Returns (its text without quotes, whether its end was reached)."""
+    out = bytearray(before)
+    in_str, esc = mode == "str", False
+    for b in data:
+        if in_str:
+            if esc:
+                esc = False
+            elif b == 0x5C:                            # a backslash: the next byte is escaped
+                esc = True
+            elif b == 0x22:                            # the closing quote
+                return bytes(out), True
+            out.append(b)
+        else:
+            if not out and b in _WS:
+                continue
+            if not out and b == 0x22:
+                in_str = True
+                continue
+            if b in b",}]\n":
+                return bytes(out), True
+            out.append(b)
+        if len(out) >= WANTED_MAX:
+            return bytes(out), True
+    return bytes(out), False

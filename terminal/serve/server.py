@@ -6974,7 +6974,7 @@ class Service:
                         if slip is not None and not cancel.is_set():
                             # (the fork) strata_constrained: the model's most likely token the schema allows takes the slip's
                             # place, or the server writes the shortest valid end (serve/constrained.py)
-                            extra, ended = con.fix(self.engine, prompt + seg, pass_sampling, cancel,
+                            extra, ended = con.fix(self.engine, prompt + seg, pass_sampling, cancel, slip=slip,
                                                    lp_k=top_logprobs(sampling or {}), hold_key=HOLD_KEY)
                             slot_trace.note(cancel, fixed=con.replaced)
                             print(f"[strata] constrained: token {n + 1} of the reply replaced ({con.last}; "

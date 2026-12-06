@@ -576,6 +576,13 @@ again. Their runs counted them: Q4H 11 of 472 structured answers, Q4E 24.
   when streamed). The server's log has a line per replaced token (counts only), and the trace line `fixed=N`. With
   `strata_value_probs` too, a replaced token's entry is the probe's: its own logprob and the alternatives there. A
   completed answer has no value probabilities (the written end has no logprobs, so the entries no longer spell it).
+- **Each replacement by path (added the same day, storyaiapp's ask):** `strata_constrained.replacements` lists them:
+  `{"path": "moved[0].about", "at": "value", "logprob": -14.2, "wanted": "ellis_ribs_fine"}`. `path` keys the value
+  as `strata_value_probs` does (`$` is the answer itself); `at` is `value`, `key`, `between` (a comma, colon or
+  bracket) or `end` (text after the answer); `logprob` is the model's own logprob of the token put in (null when the
+  server wrote the end or ended the answer); `wanted` is what the model was writing there, read on greedily by the
+  probe (at most 12 tokens) to the value's or key's end. So a client can drop a forced value, or its list item, instead
+  of keeping a guess. `wanted` is the answer's text: it goes to the client only, never to the server's log.
 - **Checked:** `terminal/serve/test_constrained.py`: the checker (objects, keys, enums, numbers and their bounds,
   arrays, blank runs, the shortest valid end) and over HTTP with a scripted model that slips: a wrong type, an early
   `}`, nothing allowed (completed), text after the answer, streamed, sampled, inside thinking, with value probabilities.

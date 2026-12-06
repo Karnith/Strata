@@ -157,6 +157,35 @@ class Arrays(unittest.TestCase):
         self.assertTrue(fits({"type": "array", "maxItems": 0}, "[ ]"))
 
 
+class Where(unittest.TestCase):
+    def test_the_path_and_the_place(self):
+        for text, want in (("", ("$", "value")), ('{', ("$", "between")), ('{"ro', ("$", "key")), ('{"rope"', ("$", "between")),
+                           ('{"rope": ', ("rope", "value")), ('{"rope": tr', ("rope", "value")), ('{"rope": true', ("$", "between")),
+                           ('{"moved": [', ("moved", "between")), ('{"moved": [{"about": "cr', ("moved[0].about", "value")),
+                           ('{"moved": [{"about": "crate", "by": 1}, {"by": ', ("moved[1].by", "value")),
+                           ('{"moved": [{"about": "crate", "by": 1}, ', ("moved", "between")),
+                           ('{"rope": true, "side": "port", "moved": []}', ("$", "end"))):
+            c = Checker(DECISION)
+            self.assertTrue(c.accept(text.encode()), text)
+            self.assertEqual(c.where(), want, text)
+
+    def test_what_is_being_written(self):
+        for text, want in (('{"ro', ("str", b"ro")), ('{"side": "sta', ("str", b"sta")), ('{"rope": tr', ("raw", b"tr")),
+                           ('{"moved": [{"by": 1', ("raw", b"1")), ('{"note": "ab', ("str", b"")), ('{', ("raw", b""))):
+            c = Checker(DECISION)
+            self.assertTrue(c.accept(text.encode()), text)
+            self.assertEqual(c.writing(), want, text)
+
+    def test_heading(self):
+        h = constrained.heading
+        self.assertEqual(h("str", b"po", b'st", "moved"'), (b"post", True))
+        self.assertEqual(h("str", b"", b'a\\"b" x'), (b'a\\"b', True))       # an escaped quote is not the end
+        self.assertEqual(h("raw", b"", b' "yes", '), (b"yes", True))
+        self.assertEqual(h("raw", b"tr", b"uthy}"), (b"truthy", True))
+        self.assertEqual(h("raw", b"", b"maybe"), (b"maybe", False))
+        self.assertEqual(len(h("str", b"", b"x" * 500)[0]), constrained.WANTED_MAX)
+
+
 class Completion(unittest.TestCase):
     def test_it_writes_the_shortest_valid_end(self):
         for start in ('', '{', '{"rope": tr', '{"rope": true, "side": "star', '{"moved": [{"by": 1', '{"note": "half a sent',
@@ -272,7 +301,12 @@ class OverHttp(unittest.TestCase):
             return response.status, json.loads(data)
 
     def probes(self):
-        return [c for c in self.engine.calls if c[1] == 1 and c[2].get("top_logprobs") == constrained.PROBE_TOP]
+        return [c for c in self.engine.calls if c[2].get("top_logprobs") == constrained.PROBE_TOP]
+
+    def replaced(self, c, *entries):
+        """The choice's strata_constrained, with these replacements (path, at, logprob, wanted)."""
+        self.assertEqual(c["strata_constrained"]["replacements"],
+                         [{"path": p, "at": a, "logprob": lp, "wanted": w} for p, a, lp, w in entries])
 
     def test_a_slip_takes_the_most_likely_allowed_token(self):
         self.start(['{"rope": "yes", "side": "port", "moved": []}', WHOLE],
@@ -281,10 +315,36 @@ class OverHttp(unittest.TestCase):
         self.assertEqual(status, 200, body)
         c = body["choices"][0]
         self.assertEqual(json.loads(c["message"]["content"]), json.loads(WHOLE))
-        self.assertEqual(c["strata_constrained"], {"replaced": 1, "completed": False})
+        self.assertEqual((c["strata_constrained"]["replaced"], c["strata_constrained"]["completed"]), (1, False))
+        self.replaced(c, ("rope", "value", -1.2, "yes"))
         self.assertEqual(c["finish_reason"], "stop")
-        self.assertEqual(len(self.probes()), 1)
+        probes = self.probes()
+        self.assertEqual(len(probes), 1)
+        self.assertEqual((probes[0][1], probes[0][2]["temperature"]), (constrained.PEEK, 0))   # greedy, reading on
         self.assertNotIn("logprobs", c)
+
+    def test_an_enum_value_cut_in_the_middle(self):
+        self.start(['{"rope": true, "side": "post", "moved": []}', WHOLE], {'{"rope": true, "side": "po': [("s", -0.1), ("r", -2.0)]})
+        status, body = self.chat(strata_constrained=True)
+        self.assertEqual(status, 200, body)
+        c = body["choices"][0]
+        self.assertEqual(json.loads(c["message"]["content"])["side"], "port")
+        self.replaced(c, ("side", "value", -2.0, "post"))            # (the "po" it had written, and the rest)
+
+    def test_a_key_the_schema_does_not_have(self):
+        self.start(['{"error": 1}', WHOLE], {'{"': [("e", -0.1), ("r", -1.0)]})
+        status, body = self.chat(strata_constrained=True)
+        self.assertEqual(status, 200, body)
+        self.replaced(body["choices"][0], ("$", "key", -1.0, "error"))
+
+    def test_an_item_of_a_list(self):
+        head = '{"rope": true, "side": "port", "moved": [{"about": "crate", "by": 2}, {"about": "'
+        self.start([head + 'ellis_ribs", "by": 3}]}', head + 'barrel", "by": 3}]}'], {head: [("ell", -0.1), ("b", -3.5)]})
+        status, body = self.chat(strata_constrained=True)
+        self.assertEqual(status, 200, body)
+        c = body["choices"][0]
+        self.assertEqual(json.loads(c["message"]["content"])["moved"][1], {"about": "barrel", "by": 3})
+        self.replaced(c, ("moved[1].about", "value", -3.5, "ellis_ribs"))
 
     def test_an_early_end_is_not_taken(self):
         self.start(['{"rope": true}', WHOLE], {'{"rope": true': [("}", -0.1), (",", -1.0), ("<END>", -3.0)]})
@@ -292,6 +352,7 @@ class OverHttp(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(json.loads(body["choices"][0]["message"]["content"]), json.loads(WHOLE))
         self.assertEqual(body["choices"][0]["strata_constrained"]["replaced"], 1)
+        self.replaced(body["choices"][0], ("$", "between", -1.0, "}"))
 
     def test_none_allowed_the_server_completes_it(self):
         self.start(['{"rope": maybe}'], {'{"rope": ': [("m", -0.1), ('"', -0.5)]})
@@ -299,7 +360,8 @@ class OverHttp(unittest.TestCase):
         self.assertEqual(status, 200, body)
         c = body["choices"][0]
         self.assertEqual(json.loads(c["message"]["content"]), {"rope": False, "side": "port", "moved": []})
-        self.assertEqual(c["strata_constrained"], {"replaced": 1, "completed": True})
+        self.assertEqual((c["strata_constrained"]["replaced"], c["strata_constrained"]["completed"]), (1, True))
+        self.replaced(c, ("rope", "value", None, "maybe"))
         self.assertEqual(c["finish_reason"], "stop")
 
     def test_text_after_the_whole_answer_ends_it(self):
@@ -307,14 +369,15 @@ class OverHttp(unittest.TestCase):
         status, body = self.chat(strata_constrained=True)
         self.assertEqual(status, 200, body)
         self.assertEqual(json.loads(body["choices"][0]["message"]["content"]), json.loads(WHOLE))
-        self.assertEqual(body["choices"][0]["strata_constrained"], {"replaced": 1, "completed": False})
+        self.assertEqual(body["choices"][0]["strata_constrained"]["replaced"], 1)
+        self.replaced(body["choices"][0], ("$", "end", None, "D"))
         self.assertEqual(self.probes(), [])                     # no read needed: the answer was whole
 
     def test_a_clean_answer_reports_zero(self):
         self.start([WHOLE])
         status, body = self.chat(strata_constrained=True)
         self.assertEqual(status, 200, body)
-        self.assertEqual(body["choices"][0]["strata_constrained"], {"replaced": 0, "completed": False})
+        self.assertEqual(body["choices"][0]["strata_constrained"], {"replaced": 0, "completed": False, "replacements": []})
         self.assertEqual(len(self.engine.calls), 1)
 
     def test_streamed_the_count_is_on_the_last_chunk(self):
@@ -322,7 +385,8 @@ class OverHttp(unittest.TestCase):
         status, chunks = self.chat(strata_constrained=True, stream=True)
         self.assertEqual(status, 200)
         marked = [c["choices"][0]["strata_constrained"] for c in chunks if c.get("choices") and "strata_constrained" in c["choices"][0]]
-        self.assertEqual(marked, [{"replaced": 1, "completed": False}])
+        self.assertEqual(marked, [{"replaced": 1, "completed": False,
+                                   "replacements": [{"path": "rope", "at": "value", "logprob": -1.2, "wanted": "yes"}]}])
         self.assertEqual(json.loads("".join(c["choices"][0]["delta"].get("content") or "" for c in chunks if c.get("choices"))),
                          json.loads(WHOLE))
 
@@ -367,4 +431,4 @@ class OverHttp(unittest.TestCase):
         c = body["choices"][0]
         self.assertEqual(json.loads(c["message"]["content"]), json.loads(WHOLE))
         self.assertIn("{not json}", c["message"].get("reasoning_content", ""))
-        self.assertEqual(c["strata_constrained"], {"replaced": 1, "completed": False})
+        self.replaced(c, ("rope", "value", -1.2, "yes"))
