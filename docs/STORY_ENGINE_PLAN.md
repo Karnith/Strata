@@ -580,9 +580,18 @@ again. Their runs counted them: Q4H 11 of 472 structured answers, Q4E 24.
   arrays, blank runs, the shortest valid end) and over HTTP with a scripted model that slips: a wrong type, an early
   `}`, nothing allowed (completed), text after the answer, streamed, sampled, inside thinking, with value probabilities.
   `terminal/serve/constrained.py`.
-- **Not checked yet:** on the card. What a slip costs on Qwen4 (the probe, then the next pass reads the answer so far
-  again), and whether the failed Q4E/Q4H requests come back valid (storyaiapp's `requests-<run>.jsonl`, read locally
-  only).
+- **Measured on the card (2026-12-06, image p14, Qwen4 on the RTX 4090, 8 GB prefix cache):** storyaiapp's
+  structured requests from the 45 s before each of the 33 structured 502s of Q4E, Q4H and Q4I (192 requests, read
+  locally, sent again one at a time as they were). Plain, 28 failed again. With `strata_constrained` all 28 were answered
+  (200, finish stop), none completed by the server: 1 token replaced in 23, 2 in 3, none in 2 (sampled at 0.2: no slip
+  that time). All 735 structured schemas of Q4E and Q4H are ones the check holds. The cost of a repair, on the
+  decisions sent twice in a row (the second plain send against the constrained one, the prompt cached both times):
+  0.1-0.7 s plain, 0.2-0.8 s constrained, 0 to 0.2 s more an answer.
+- **What a repair can mean:** the model's own logprob of the token put in, in the server's log: -0.07 to -4.3 for most;
+  below -10 four times. Three were in `feelings` answers whose plain 502 was an `about` value outside its list (the
+  model wanted a name the list does not have); the fourth was the first token of a `graph_records` answer. Such an
+  answer is valid, but the value put in is the best of the allowed, not the model's choice. `strata_value_probs`
+  beside it shows how forced it was (`top_logprobs` against `allowed_top_logprobs`).
 
 ### Later, each only if the numbers ask for it
 
