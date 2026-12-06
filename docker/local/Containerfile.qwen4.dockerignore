@@ -10,3 +10,4 @@
 !terminal/serve/slot_priority.py
 !terminal/serve/slot_trace.py
 !terminal/serve/q4_metrics.py
+!terminal/serve/error_text.py

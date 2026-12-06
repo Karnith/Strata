@@ -452,10 +452,20 @@ the user's request first in the queue, but once it streams, a background read be
 - Tools together with a structured answer (problem 11).
 - A clear answer instead of a 502 when a structured answer reaches its cap (problem 10). First check what 0.2.28
   does.
-- The model's text in a structured answer's 502, opt-in. The server checks the answer before anything records it, so
-  a 502 keeps no text. In the replay of storyaiapp's 14 perception calls (2026-12-05, thinking off, temperature 0.2,
-  5 sends each), 5 failed every time with "Expecting value: line 1 column 1". Sent without `response_format`, 4 of
-  them were refusals and 1 was story prose instead of JSON. The client could not tell a refusal from a format error.
+- The model's text in a structured answer's 502, opt-in: **built (2026-12-05), `terminal/serve/error_text.py`.** The
+  server checks the answer before anything records it, so a 502 keeps no text. In the replay of storyaiapp's 14
+  perception calls (2026-12-05, thinking off, temperature 0.2, 5 sends each), 5 failed every time with "Expecting
+  value: line 1 column 1". Sent without `response_format`, 4 of them were refusals and 1 was story prose instead of
+  JSON. The client could not tell a refusal from a format error.
+  - A request on `/v1/chat/completions` with `"strata_error_text": true` gets the failed answer in the 502's error
+    object as `model_text`, and its reasoning as `model_reasoning` when it had any. They are never in `message`,
+    which storyaiapp quotes back to the model in its retry. Streamed, the error object at the end of the stream
+    carries them the same way. A value that is not true or false is a 400.
+  - The text goes only to the client that asked. It is not printed, and the monitor's record of the request keeps the
+    error without it (storyaiapp's rule D52: logs carry counts and identifiers only).
+  - Checked by `terminal/serve/test_error_text.py`: without the field the 502 is as before; with it, both ways; the
+    monitor's records hold the error but not the text; false and a good answer change nothing.
+  - Not taken by `/v1/responses` or `/v1/messages`.
 - MTP drafting with several requests at once on Qwen4 (problem 8). Hard.
 - Warming the expert cache after a start (problem 12).
 - `BYIELD` in Qwen4's engine: a long prompt read gives way at a chunk boundary to a waiting request, as the Strata

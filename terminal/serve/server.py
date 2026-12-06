@@ -349,6 +349,7 @@ from serve import slot_ckpt  # noqa: E402   (the story-engine fork: slot checkpo
 from serve import q4_logprobs  # noqa: E402   (the story-engine fork: logprobs on Qwen4)
 from serve import slot_priority  # noqa: E402   (the story-engine fork: strata_priority)
 from serve import q4_metrics  # noqa: E402   (the story-engine fork: Qwen4's experts in VRAM for the monitors)
+from serve import error_text  # noqa: E402   (the story-engine fork: strata_error_text)
 from serve import slot_trace  # noqa: E402   (the story-engine fork: STRATA_SLOT_TRACE)
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
@@ -6535,6 +6536,7 @@ class Service:
             return
         slot_sessions.check_request(req)                # (the fork) a bad strata_session is a 400 too
         slot_priority.check_request(req)                # (the fork) ... and a bad strata_priority
+        error_text.check_request(req)                   # (the fork) ... and a bad strata_error_text
         lp = req.get("loop_passes")
         if lp is None:
             return
@@ -7626,7 +7628,11 @@ def structured_chunks(chunks, validator):
             return
         result = openai_collect(buffered)
         choice = result["choices"][0]
-        content = validated_json(choice["message"]["content"], validator, choice["finish_reason"])
+        try:
+            content = validated_json(choice["message"]["content"], validator, choice["finish_reason"])
+        except StructuredOutputError as e:
+            error_text.attach(e, choice["message"])     # (the fork) strata_error_text: for the client that asked, nowhere else
+            raise
         # logprobs: the entries spell what the model wrote, which this function replaces with the
         # canonical JSON.  `_structured_logprobs` gives back the form the tokens spell, or None.
         content, logprobs = _structured_logprobs(choice, content)
@@ -7977,7 +7983,9 @@ def make_handler(svc: Service):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def _json(self, code, obj, headers=None, retry_after=None):
+        def _json(self, code, obj, headers=None, retry_after=None, record_obj=None):
+            """record_obj: (the fork, strata_error_text) what the monitor's record of the request keeps, when it must not
+            keep the whole body."""
             path = self.path.split("?")[0].rstrip("/")
             if code >= 400 and isinstance(obj.get("error"), dict) and \
                     V1_V1_ALIASES.get(path, path) in ("/v1/messages", "/v1/messages/count_tokens"):
@@ -7988,17 +7996,18 @@ def make_handler(svc: Service):
                 headers = {**(headers or {}), "request-id": request_id}
             body = json.dumps(obj, ensure_ascii=False).encode()
             if self.record is not None:
-                if len(body) > 1_048_576:
-                    raw = body[:1_048_576].decode("utf-8", errors="replace")
+                rec, rec_body = (obj, body) if record_obj is None else (record_obj, json.dumps(record_obj, ensure_ascii=False).encode())
+                if len(rec_body) > 1_048_576:
+                    raw = rec_body[:1_048_576].decode("utf-8", errors="replace")
                     resp_text, resp_truncated = raw[:262144], True
                 else:
-                    resp_text, resp_truncated = svc._bounded_pretty_json(obj)
+                    resp_text, resp_truncated = svc._bounded_pretty_json(rec)
                 with svc.status_lock:
                     self.record["http_status"] = code
                     self.record.update(response=resp_text, response_truncated=resp_truncated)
                     for key in ("error", "usage", "timings"):
-                        if key in obj:
-                            self.record[key] = obj[key]
+                        if key in rec:
+                            self.record[key] = rec[key]
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             for k, v in (headers or {}).items():
@@ -8622,8 +8631,9 @@ def make_handler(svc: Service):
                     if path == "/v1/responses" else {"error": error}
                 self._json(429, body, retry_after=1)
             except StructuredOutputError as e:
-                self._json(502, {"error": {"type": "structured_output_failed", "code": "structured_output_failed",
-                                          "message": str(e)}})
+                error = {"type": "structured_output_failed", "code": "structured_output_failed", "message": str(e)}
+                extra = error_text.fields(e, req) if path == "/v1/chat/completions" else {}   # (the fork) strata_error_text
+                self._json(502, {"error": {**error, **extra}}, record_obj={"error": error} if extra else None)
             except (GpuBusy, EngineStarting) as e:
                 ra = getattr(e, "retry_after", None)       # #1997 / #1994: a refusal that is worth retrying
                 self._json(503, {"error": {"type": "server_error", "message": str(e)}},
@@ -9060,7 +9070,8 @@ def make_handler(svc: Service):
             except QueueWaitExpired as e:
                 self._chat_failed(str(e), "rate_limit_error", "queue_wait_timeout")
             except StructuredOutputError as e:
-                self._chat_failed(str(e), "structured_output_failed", "structured_output_failed")
+                self._chat_failed(str(e), "structured_output_failed", "structured_output_failed",
+                                  extra=error_text.fields(e, req))   # (the fork) strata_error_text: the body only, not the record
             except ValueError as e:                          # the engine's ERR after the stream started: the
                 self._chat_failed(str(e))   # headers are sent, so no 400 now
             except (GpuBusy, EngineStarting, EngineStuck, ModelBusy) as e:
@@ -9076,14 +9087,15 @@ def make_handler(svc: Service):
             print("[strata] error in a started stream:\n" + traceback.format_exc(), flush=True)
             return "the server failed while answering; the server's log has the details"
 
-        def _chat_failed(self, message, kind="server_error", code=None):
+        def _chat_failed(self, message, kind="server_error", code=None, extra=None):
             """A chat stream that cannot finish: the error object, then [DONE] (#5633).  No chunk with a made-up
             finish_reason: "error" is outside OpenAI's list and strict clients reject the chunk; the OpenAI SDKs raise
-            on the error object itself, and the web app reads it."""
+            on the error object itself, and the web app reads it.  extra: (the fork, strata_error_text) fields for the
+            client's error object only, never the record's."""
             error = {"type": kind, **({"code": code} if code else {}), "message": message}
             self._note(error=error)
             try:
-                self.wfile.write(b"data: " + json.dumps({"error": error}).encode() + b"\n\ndata: [DONE]\n\n")
+                self.wfile.write(b"data: " + json.dumps({"error": {**error, **(extra or {})}}).encode() + b"\n\ndata: [DONE]\n\n")
                 self.wfile.flush()
             except OSError:
                 self._note(outcome="disconnected")
