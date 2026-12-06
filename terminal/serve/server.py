@@ -6558,6 +6558,7 @@ class Service:
              declared_only=False, deferred=False) -> Iterator[tuple[str, object]]:
         """Yields ("event", Event) as text arrives, then ("done", {"finish": .., "completion_tokens": ..}).
         `force` (forced_call): the opening of the call the reply must make - see prepare()."""
+        slot_trace.ctx(cancel, len(ids), max_new, getattr(self.engine, "max_context", 0))   # (the fork) STRATA_SLOT_TRACE: ctx=
         req_explicit_loop_passes = isinstance(sampling, dict) and sampling.get("loop_passes") is not None
         # the model card's sampling for this thinking state, then the config's block, then the Chat settings shared with
         # apps; the request's own fields win over all of them

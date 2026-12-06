@@ -81,6 +81,20 @@ class TheLine(unittest.TestCase):
         self.assertIn("alone=0 beside=0", line)
         self.assertIn("session=- priority=-", line)
 
+    def test_the_context_it_took(self):
+        with mock.patch.object(slot_trace, "ON", True):
+            c = threading.Event()
+            slot_trace.ctx(c, 300, 4096, 49152)
+            self.assertIn("prompt=300 reused=250 ctx=4396/49152 ", slot_trace.line(c, PROMPT, {}, RECORD))
+            c = threading.Event()
+            slot_trace.ctx(c, 300, None, 0)                    # no max_tokens yet, the engine starting
+            self.assertIn(" ctx=300/- ", slot_trace.line(c, PROMPT, {}, RECORD))
+            self.assertIn(" ctx=- ", slot_trace.line(threading.Event(), PROMPT, {}, RECORD))
+        with mock.patch.object(slot_trace, "ON", False):
+            c = threading.Event()
+            slot_trace.ctx(c, 300, 4096, 49152)
+            self.assertFalse(hasattr(c, "_strata_trace"))
+
     def test_tokens_alone_and_beside(self):
         with mock.patch.object(slot_trace, "ON", True):
             c = threading.Event()

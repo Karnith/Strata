@@ -22,13 +22,22 @@
 // entry.  With the cache on the slots keep no checkpoints of their own (their saves become entries) and two more marks are taken: the first two turn tokens at
 // least kBlock tokens in (the end of a brief that several kinds of call share).  The cells come from whichever read made them first, so a resumed prompt is the
 // same prompt read on that read's chunk grid: equal in value to a cold read, not always equal in every bit.
+//
+// What the budget costs (the same fork, storyaiapp's Q4J / Q4K): the cache counts the entries it drops and remembers the last kGhosts of them as a position and a
+// hash of their tokens (never the tokens).  A lookup that a dropped entry would have taken further than what it found is "lost to a drop", and the tokens
+// between are read again.  The lines say so (counts only): the save line gets "dropped N (X MiB)", the lookup line "a dropped entry started it to P", and once a
+// minute, when anything happened, one line sums up the minute and the run so far ("q4-lite: prefix cache 23:41:07-23:42:05: ...").  Nothing here changes
+// which entry is kept, found or dropped.
 #pragma once
 
 #include "q4_engine.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -60,11 +69,61 @@ class PrefixCache {
 public:
     static constexpr int kBlock = 256;
 
+    static constexpr size_t kGhosts = 4096;   // dropped entries remembered (16 bytes each) to tell a lookup lost to a drop
+    static constexpr double kReportS = 60.0;  // the summary line: once a window has run this long (seconds), at the next event
+
     void set_budget_mib(int mib) { budget_ = static_cast<size_t>(std::max(0, mib)) << 20; }
     bool on() const { return budget_ > 0; }
     size_t bytes() const { return bytes_; }
     size_t count() const { return list_.size(); }
     int pos_of(int i) const { return list_[static_cast<size_t>(i)].pos; }
+
+    // ---- what the budget costs (see the top of this file).  Counts only.
+    struct Tally {
+        uint64_t lookups = 0, resumed = 0, lost = 0, lost_tokens = 0;   // lost: lookups a dropped entry would have taken further; lost_tokens: the tokens read again
+        uint64_t saved = 0, refused = 0, dropped = 0, dropped_bytes = 0;  // refused: an entry larger than the whole budget
+        bool any() const { return lookups || saved || refused || dropped; }
+    };
+    const Tally& total() const { return total_; }
+    const Tally& window() const { return win_; }
+    // the clock of the summary line (seconds, steady); a test sets its own.  The line's times of day come from the wall clock.
+    void set_clock(std::function<double()> f) { clock_ = std::move(f); }
+
+    // a lookup of `ids` (the resume limit `limit`) found an entry at `got` (0: none).  Returns where a dropped entry would have started it (> got), or 0
+    int note_lookup(const std::vector<int>& ids, int limit, int got) {
+        event();
+        ++win_.lookups; ++total_.lookups;
+        if (got > 0) { ++win_.resumed; ++total_.resumed; }
+        const int top = std::min(limit, static_cast<int>(ids.size()));
+        int need = 0;
+        for (const Ghost& g : ghosts_) if (g.pos > got && g.pos <= top) need = std::max(need, g.pos);
+        if (need == 0) return 0;
+        pre_.resize(static_cast<size_t>(need) + 1);
+        uint64_t h = kSeed;
+        pre_[0] = h;
+        for (int t = 0; t < need; ++t) pre_[static_cast<size_t>(t) + 1] = h = mix(h, ids[static_cast<size_t>(t)]);
+        int best = got;
+        for (const Ghost& g : ghosts_) if (g.pos > best && g.pos <= need && pre_[static_cast<size_t>(g.pos)] == g.hash) best = g.pos;
+        if (best <= got) return 0;
+        ++win_.lost; ++total_.lost;
+        win_.lost_tokens += static_cast<uint64_t>(best - got); total_.lost_tokens += static_cast<uint64_t>(best - got);
+        return best;
+    }
+
+    // the summary of the window if it has run kReportS seconds by `now` and anything happened in it ("" otherwise); a line returned starts a new window
+    std::string due_line(double now) {
+        if (!win_.any() || now - win_t0_ < kReportS) return {};
+        char a[16], b[16], line[640];
+        stamp(win_w0_, a); stamp(win_w1_, b);
+        const Tally& w = win_; const Tally& t = total_;
+        std::snprintf(line, sizeof line, "q4-lite: prefix cache %s-%s: %llu lookups (%llu resumed, %llu lost to a drop: %llu tokens read again), %llu saved, %llu dropped (%.0f MiB), "
+                      "%llu refused; %zu entries, %.0f of %.0f MiB; since start: %llu lookups (%llu resumed, %llu lost: %llu tokens), %llu saved, %llu dropped (%.0f MiB), %llu refused",
+                      a, b, ull(w.lookups), ull(w.resumed), ull(w.lost), ull(w.lost_tokens), ull(w.saved), ull(w.dropped), w.dropped_bytes / 1048576.0, ull(w.refused),
+                      list_.size(), bytes_ / 1048576.0, budget_ / 1048576.0,
+                      ull(t.lookups), ull(t.resumed), ull(t.lost), ull(t.lost_tokens), ull(t.saved), ull(t.dropped), t.dropped_bytes / 1048576.0, ull(t.refused));
+        win_ = Tally{};
+        return line;
+    }
 
     // the entry to resume `ids` from: the longest whose tokens are ids[0 .. pos) with pos <= limit (-1: none)
     int best(const std::vector<int>& ids, int limit) const {
@@ -109,7 +168,7 @@ public:
             if (e.pos == pos && std::equal(e.tok.begin(), e.tok.end(), ids.begin())) { e.used = tick; return true; }
         const int n = pos / kBlock;
         std::vector<uint64_t> keys(static_cast<size_t>(n));
-        uint64_t h = 0x243F6A8885A308D3ull;
+        uint64_t h = kSeed;
         for (int b = 0; b < n; ++b) {
             for (int t = b * kBlock; t < (b + 1) * kBlock; ++t) h = mix(h, ids[static_cast<size_t>(t)]);
             keys[static_cast<size_t>(b)] = h;
@@ -124,13 +183,19 @@ public:
         }
         const size_t own = state_n + tail_n + static_cast<size_t>(pos) * sizeof(int) + keys.size() * sizeof(uint64_t);
         const size_t need = own + static_cast<size_t>(fresh) * blk, held = static_cast<size_t>(n - fresh) * blk;
+        event();
+        const uint64_t drops0 = total_.dropped, dbytes0 = total_.dropped_bytes;
         if (need + held <= budget_)
             while (bytes_ + need > budget_ && !list_.empty()) drop(lru());
         if (bytes_ + need > budget_) {
             release(keys);
+            ++win_.refused; ++total_.refused;
             std::fprintf(stderr, "q4-lite: slot %d: no cache entry at %d (%.0f MiB needed, the budget is %.0f MiB)\n", slot, pos, (need + held) / 1048576.0, budget_ / 1048576.0);
             return false;
         }
+        char dropped[64] = "";
+        if (total_.dropped > drops0)
+            std::snprintf(dropped, sizeof dropped, "; dropped %llu (%.0f MiB)", ull(total_.dropped - drops0), (total_.dropped_bytes - dbytes0) / 1048576.0);
         std::string err;
         bool ok = true;
         for (int b = 0; ok && b < n; ++b) {
@@ -161,13 +226,32 @@ public:
         e.own = own;
         bytes_ += own;
         list_.push_back(std::move(e));
-        std::fprintf(stderr, "q4-lite: slot %d: cache entry at %d (%d new blocks; %zu entries, %.0f of %.0f MiB)\n", slot, pos, fresh, list_.size(), bytes_ / 1048576.0, budget_ / 1048576.0);
+        ++win_.saved; ++total_.saved;
+        std::fprintf(stderr, "q4-lite: slot %d: cache entry at %d (%d new blocks; %zu entries, %.0f of %.0f MiB%s)\n", slot, pos, fresh, list_.size(), bytes_ / 1048576.0, budget_ / 1048576.0, dropped);
         return true;
     }
 
 private:
     struct Block { std::vector<uint8_t> buf; int refs = 0; };
     struct Entry { int pos = 0; uint64_t used = 0; size_t own = 0; std::vector<int> tok; std::vector<uint64_t> keys; std::vector<uint8_t> tail, state; };
+    struct Ghost { int pos = 0; uint64_t hash = 0; };   // a dropped entry: its position and the running hash of its tokens
+
+    static constexpr uint64_t kSeed = 0x243F6A8885A308D3ull;   // the running hash's start (the block keys use it too)
+    static unsigned long long ull(uint64_t v) { return static_cast<unsigned long long>(v); }
+    static void stamp(std::time_t t, char out[16]) {
+        std::tm tm{};
+        localtime_r(&t, &tm);
+        std::strftime(out, 16, "%H:%M:%S", &tm);
+    }
+    // an event of the cache: the window that has run its time is printed first; the event then opens a window or extends it
+    void event() {
+        const double now = clock_ ? clock_() : std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const std::string line = due_line(now);
+        if (!line.empty()) std::fprintf(stderr, "%s\n", line.c_str());
+        const std::time_t wall = std::time(nullptr);
+        if (!win_.any()) { win_t0_ = now; win_w0_ = wall; }
+        win_w1_ = wall;
+    }
 
     static uint64_t mix(uint64_t h, int t) {   // splitmix64 of the running hash and the token
         uint64_t z = h ^ (static_cast<uint64_t>(static_cast<uint32_t>(t)) + 0x9E3779B97F4A7C15ull);
@@ -189,14 +273,30 @@ private:
     }
     void drop(size_t i) {
         Entry& e = list_[i];
+        uint64_t h = kSeed;
+        for (int t : e.tok) h = mix(h, t);
+        const Ghost g{e.pos, h};
+        if (ghosts_.size() < kGhosts) ghosts_.push_back(g);
+        else ghosts_[ghost_next_] = g;
+        ghost_next_ = (ghost_next_ + 1) % kGhosts;
+        const size_t before = bytes_;
         release(e.keys);
         bytes_ -= e.own;
+        ++win_.dropped; ++total_.dropped;
+        win_.dropped_bytes += before - bytes_; total_.dropped_bytes += before - bytes_;
         list_.erase(list_.begin() + static_cast<long>(i));
     }
 
     size_t budget_ = 0, bytes_ = 0;
     std::vector<Entry> list_;
     std::unordered_map<uint64_t, Block> blocks_;
+    std::vector<Ghost> ghosts_;   // the last kGhosts dropped entries (a ring)
+    size_t ghost_next_ = 0;
+    std::vector<uint64_t> pre_;   // note_lookup's running hashes of the prompt (kept to spare an allocation per lookup)
+    Tally win_, total_;
+    double win_t0_ = 0;
+    std::time_t win_w0_ = 0, win_w1_ = 0;
+    std::function<double()> clock_;
 };
 
 // a chunk of the prompt read ended at `end`, the next one (if any) holds `next` tokens: true when a mark lies in [end, end + next) or at `end` itself
@@ -282,8 +382,11 @@ inline int ckpt_resume(Q4Engine& E, SlotCkpts& ck, int slot, int common, int T0,
     if (!ck.on()) return 0;
     if (PrefixCache* pc = ck.shared()) {
         const int i = pc->best(ids, T0 - 1);
+        const int ghost = pc->note_lookup(ids, T0 - 1, i < 0 ? 0 : pc->pos_of(i));   // a dropped entry that started this prompt further (0: none)
+        char lost[96] = "";
+        if (ghost > 0) std::snprintf(lost, sizeof lost, "; a dropped entry started it to %d", ghost);
         if (i < 0) {
-            if (pc->count()) std::fprintf(stderr, "q4-lite: slot %d: no cache entry starts this prompt (%zu entries)\n", slot, pc->count());
+            if (pc->count() || ghost > 0) std::fprintf(stderr, "q4-lite: slot %d: no cache entry starts this prompt (%zu entries%s)\n", slot, pc->count(), lost);
             return 0;
         }
         const int valid = std::max(0, std::min({common, fed, E.pos()}));
@@ -293,7 +396,7 @@ inline int ckpt_resume(Q4Engine& E, SlotCkpts& ck, int slot, int common, int T0,
             std::fprintf(stderr, "q4-lite: slot %d: cache entry at %d not restored (%s)\n", slot, pc->pos_of(i), err.c_str());
             return 0;
         }
-        std::fprintf(stderr, "q4-lite: slot %d: resumed from the cache entry at %d (%d tokens shared with the slot, %d copied)\n", slot, pc->pos_of(i), common, copied);
+        std::fprintf(stderr, "q4-lite: slot %d: resumed from the cache entry at %d (%d tokens shared with the slot, %d copied%s)\n", slot, pc->pos_of(i), common, copied, lost);
         return pc->pos_of(i);
     }
     const int i = ck.best(std::min(common, T0 - 1));

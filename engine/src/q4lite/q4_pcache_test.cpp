@@ -149,6 +149,58 @@ int main() {
         CHECK(read_and_save(pc, e, b, 1100, 4) && pc.count() == 2);
         CHECK(pc.bytes() == bytes + 2 * B + own(1100, 76));
     }
+    {   // what the budget costs: drops counted, a lookup a dropped entry would have taken further is lost (and by how many tokens), nothing else is
+        PrefixCache pc; pc.set_budget_mib(1);
+        double now = 1000.0;
+        pc.set_clock([&] { return now; });
+        FakeEng e;
+        e.cells.assign(30000, -1);
+        std::vector<std::vector<int>> p;
+        for (int k = 0; k < 8; ++k) p.push_back(seq(25600 + 4, 40 + k));
+        for (int k = 0; k < 8; ++k) CHECK(read_and_save(pc, e, p[static_cast<size_t>(k)], 25600, static_cast<uint64_t>(k + 1)));   // 5 fit (as above): 3 dropped
+        CHECK(pc.total().saved == 8 && pc.total().dropped == 3 && pc.count() == 5);
+        CHECK(pc.total().dropped_bytes == 3 * (100 * B + own(25600, 0)));
+        // p[0] was dropped: a lookup for it finds nothing and is lost, 25600 tokens read again
+        CHECK(pc.best(p[0], 25603) < 0);
+        CHECK(pc.note_lookup(p[0], 25603, 0) == 25600);
+        CHECK(pc.total().lookups == 1 && pc.total().lost == 1 && pc.total().lost_tokens == 25600 && pc.total().resumed == 0);
+        // p[7] is kept: found, not lost
+        CHECK(pc.note_lookup(p[7], 25603, 25600) == 0 && pc.total().resumed == 1 && pc.total().lost == 1);
+        // a prompt that differs from the dropped one at its last token, or a limit below the dropped entry: not lost
+        std::vector<int> c = p[1]; c[25599] = -1;
+        CHECK(pc.note_lookup(c, 25603, 0) == 0);
+        CHECK(pc.note_lookup(p[1], 25599, 0) == 0);
+        // a prompt that starts with the dropped one and goes on: lost; one that found a shorter entry: lost the difference
+        CHECK(pc.note_lookup(join(p[2], seq(300, 90)), 25903, 0) == 25600);
+        CHECK(pc.note_lookup(p[2], 25603, 512) == 25600 && pc.total().lost_tokens == 25600 + 25600 + 25088);
+        // a dropped entry saved again is found, not lost
+        CHECK(read_and_save(pc, e, p[0], 25600, 20));
+        CHECK(pc.best(p[0], 25603) >= 0 && pc.note_lookup(p[0], 25603, 25600) == 0);
+        CHECK(pc.total().dropped == 4 && pc.total().saved == 9);
+        // the summary: nothing until the window has run a minute, then one line at the next event, and a new window
+        CHECK(pc.due_line(now + 30).empty());
+        CHECK(pc.window().lookups == 7);
+        const std::string line = pc.due_line(now + 61);
+        CHECK(line.find("q4-lite: prefix cache ") == 0);
+        CHECK(line.find(": 7 lookups (3 resumed, 3 lost to a drop: 76288 tokens read again), 9 saved, 4 dropped (") != std::string::npos);
+        CHECK(line.find("; 5 entries, ") != std::string::npos && line.find("since start: 7 lookups (3 resumed, 3 lost: 76288 tokens), 9 saved, 4 dropped (") != std::string::npos);
+        CHECK(!pc.window().any() && pc.total().lookups == 7);
+        CHECK(pc.due_line(now + 200).empty());            // an empty window says nothing
+        now += 300;                                       // the next event opens the next window; its line waits for its own minute
+        CHECK(pc.note_lookup(p[7], 25603, 25600) == 0 && pc.window().lookups == 1);
+        CHECK(pc.due_line(now + 59).empty() && !pc.due_line(now + 60).empty());
+    }
+    {   // the ring of dropped entries keeps the last kGhosts: an older drop is no longer told apart (it counts as a lookup that found nothing)
+        PrefixCache pc; pc.set_budget_mib(1);
+        pc.set_clock([] { return 0.0; });
+        FakeEng e;
+        e.cells.assign(30000, -1);
+        const int kept = 5, n = static_cast<int>(PrefixCache::kGhosts) + kept + 1;   // kGhosts + 1 drops: the first is pushed out of the ring by the last
+        for (int k = 0; k < n; ++k) CHECK(read_and_save(pc, e, seq(25604, 5000 + k), 25600, static_cast<uint64_t>(k + 1)));
+        CHECK(pc.total().dropped == static_cast<uint64_t>(n - kept));
+        CHECK(pc.note_lookup(seq(25604, 5000), 25603, 0) == 0);        // the first drop: out of the ring
+        CHECK(pc.note_lookup(seq(25604, 5001), 25603, 0) == 25600);    // the second: still in it
+    }
     std::printf(g_fail ? "%d check(s) failed\n" : "q4_pcache_test: all checks passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

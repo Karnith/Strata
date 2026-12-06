@@ -11,6 +11,8 @@ The story-engine fork (docs/STORY_ENGINE_PLAN.md, phase 1a: "a trace line per re
                empty, other (a slot holding something else), coalesced (read ahead with another request), solo
     held       tokens the slot held when it was chosen; match: how many of them begin the prompt
     prompt     the prompt's tokens; reused: the tokens the engine did not read again (its RESUME / DONE)
+    ctx        the context the request took: its prompt and its answer's room (max_tokens, as the context check left it),
+               of the engine's context per slot ("31340/49152"); the server refuses a request over it (a 400)
     wait_ctl   seconds waiting for the control lines (one prompt read at a time) before its first read
     wait_slot  seconds waiting for a free slot
     first      seconds to the engine's first token; out: tokens made; finish: stop, length, cancel ...
@@ -47,6 +49,13 @@ def note(cancel, **kw) -> None:
         except AttributeError:
             return
     t.update(kw)
+
+
+def ctx(cancel, prompt_tokens: int, max_new, context) -> None:
+    """The context the request takes (its prompt and its answer's room) of the engine's context, for its trace line."""
+    if not ON or cancel is None:
+        return
+    note(cancel, ctx=f"{int(prompt_tokens) + int(max_new or 0)}/{int(context or 0) or '-'}")
 
 
 def count(cancel, key: str) -> None:
@@ -106,7 +115,7 @@ def line(cancel, ids, sampling, record: dict) -> str | None:
         return "-" if v is None else (fmt.format(v) if isinstance(v, float) else str(v))
     fields = [
         ("id", record.get("id")), ("slot", t.get("slot", "-")), ("why", t.get("why", "-")), ("held", t.get("held", "-")),
-        ("match", t.get("match", "-")), ("prompt", len(ids)), ("reused", record.get("reused")),
+        ("match", t.get("match", "-")), ("prompt", len(ids)), ("reused", record.get("reused")), ("ctx", t.get("ctx", "-")),
         ("wait_ctl", t.get("wait_ctl")), ("wait_slot", t.get("wait_slot", 0.0)), ("first", record.get("first_engine_token_s")),
         ("out", record.get("output_tokens")), ("alone", t.get("alone", 0)), ("beside", t.get("beside", 0)),
         ("finish", record.get("finish")), ("effort", effort_of(sampling)),

@@ -497,6 +497,32 @@ so moving a stream mid-answer would not help; where a request starts does.
     in the trace, the narrator 72% both times) and cost about 0.1 s more to the first token.
 - **On in the container** since then (`STRATA_Q4_SOLO_ALONE=1`, the compose default).
 
+### The prefix cache's size: what its drops cost (Q4J and Q4K)
+
+Why: phase 6's 8 GB cache was full after storyaiapp's runs (99 to 100 entries, 8,130 to 8,180 of 8,192 MiB in the
+engine's log, 2026-12-06), so every new entry dropped an old one. Whether a bigger cache gives more reuse depends on
+whether the dropped entries would have been used again, and the engine said nothing about its drops.
+
+- **Built (2026-12-06), log lines only:** the engine counts what the budget costs. It keeps the last 4,096 dropped
+  entries as a position and a hash of their tokens (never the tokens). A lookup that a dropped entry would have taken
+  further than what it found is *lost to a drop*, and the tokens between are read again. Nothing changes which entry is
+  kept, found or dropped. In the engine's log (`/data/state/strata/launch/docker.engine.log`):
+  - the save line ends `; dropped N (X MiB)` when the save dropped entries;
+  - the lookup line ends `; a dropped entry started it to P`;
+  - once a window has run a minute, at the next event, one line sums it up with the times of its first and last event
+    and the run so far: `q4-lite: prefix cache 23:41:07-23:42:05: 31 lookups (24 resumed, 3 lost to a drop: 6912 tokens
+    read again), 12 saved, 12 dropped (1480 MiB), 0 refused; 99 entries, 8150 of 8192 MiB; since start: ...`.
+    The last window of a run is printed only by the next event, so the run's totals can miss its last minute.
+- **And the trace line's `ctx=`** (server): the prompt and the answer's room (max_tokens after the context check) of the
+  engine's context per slot, `ctx=31340/49152`. The server refuses a request over it (a 400).
+- **Checked:** `engine/src/q4lite/q4_pcache_test.cpp`: drops and their bytes counted; a dropped prompt, one that goes on
+  past it and one that found a shorter entry are lost by the right number of tokens; a prompt that differs at the
+  entry's last token, a limit below it and an entry saved again are not; the minute's line and its new window; the
+  ring keeps the last 4,096 drops. `terminal/serve/test_slot_trace.py` for `ctx=`.
+- **To measure:** storyaiapp's Q4J (the image with the counts, cache 8 GB, as for Q4H otherwise), then Q4K (16 GB,
+  nothing else changed): `STRATA_Q4_PREFIX_CACHE_MIB=16384 docker-compose -f docker-compose.qwen4.yml up -d`. The
+  Podman VM has 50 GiB, 23 GiB of it free while serving with 8 GB (2026-12-06).
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.
