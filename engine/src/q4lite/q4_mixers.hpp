@@ -36,6 +36,12 @@ public:
     virtual size_t slot_ckpt_bytes() const { return 0; }
     virtual bool save_slot(int k, int pos, uint8_t* host, cudaStream_t s, std::string& err) { (void)k; (void)pos; (void)host; (void)s; err = "slot checkpoints: not supported"; return false; }
     virtual bool restore_slot(int k, int pos, const uint8_t* host, cudaStream_t s, std::string& err) { (void)k; (void)pos; (void)host; (void)s; err = "slot checkpoints: not supported"; return false; }
+    // Q4-PCACHE (story-engine fork, q4_ckpt.hpp PrefixCache): what save_slot leaves out, the attention layers' per-position data of slot k for the cells [a, b):
+    // every KV pool's pages and the indexer's pooled rows, into / out of host memory of kv_span_bytes(a, b).  a is a multiple of 4; b may fall inside a page (the
+    // whole page is copied; that page's pooled row is part of the carried state).  restore_kv maps the slot's elastic KV first.  0 bytes = not supported.
+    virtual size_t kv_span_bytes(int a, int b) const { (void)a; (void)b; return 0; }
+    virtual bool save_kv(int k, int a, int b, uint8_t* host, cudaStream_t s, std::string& err) { (void)k; (void)a; (void)b; (void)host; (void)s; err = "cache entries: not supported"; return false; }
+    virtual bool restore_kv(int k, int a, int b, const uint8_t* host, cudaStream_t s, std::string& err) { (void)k; (void)a; (void)b; (void)host; (void)s; err = "cache entries: not supported"; return false; }
     // ---- batch slots (--parallel N, EngineOptions::slots): independent sequences, each with its own GDN / conv / KV state.  set_slot(k) picks the slot every later call (gdn, attn, graph /
     // window calls, ensure_ctx) works on; reset_slot(k) empties one slot (reset() empties all).  gdn_batch / attn_batch run ONE decode token of each of B rows from different slots:
     // row r of x / xr / y is slot slots[r] at position pos[r]; the projections run once over the rows, the recurrences per slot.  Speculative windows (MTP) exist for slot 0 only.

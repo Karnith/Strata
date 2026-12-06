@@ -15,13 +15,18 @@ from __future__ import annotations
 
 
 def engine_takes(engine) -> bool:
-    """The engine is a strata-q4-lite that keeps slot checkpoints (its INFO line says slot_ckpt=N, N > 0)."""
+    """The engine is a strata-q4-lite that keeps checkpoints: its INFO line says slot_ckpt=N (per slot) or prefix_cache=MIB
+    (the cache any slot resumes from, q4_ckpt.hpp PrefixCache), with N or MIB above 0."""
     if getattr(engine, "q4s_engine", False) is not True:
         return False
-    try:
-        return int(((getattr(engine, "info", None) or {}).get("slot_ckpt")) or 0) > 0
-    except (TypeError, ValueError):
-        return False
+    info = getattr(engine, "info", None) or {}
+    for key in ("slot_ckpt", "prefix_cache"):
+        try:
+            if int(info.get(key) or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
 
 
 def keys(sampling: dict) -> str:

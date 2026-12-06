@@ -618,6 +618,26 @@ public:
         if (e != cudaSuccess) { err = std::string("restore_slot: ") + cudaGetErrorString(e); return false; }
         return true;
     }
+
+    // ---- Q4-PCACHE (story-engine fork, q4_ckpt.hpp PrefixCache): an attention layer's cells [a, b): pages [a/4, ceil(b/4)) of every KV pool, pooled rows [a/4, b/4)
+    size_t kv_span_bytes(int a, int b) const override {
+        if (!slot_ckpt_bytes() || a < 0 || a % 4 != 0 || b <= a || b > max_ctx_) return 0;
+        KvPoolSpec sp[4];
+        const int np = attn_kv_pool_specs(as_, max_ctx_, sp);
+        const size_t pages = static_cast<size_t>((b + 3) / 4 - a / 4), rows = static_cast<size_t>(b / 4 - a / 4);
+        size_t per_layer = rows * as_.ixd * 4;
+        for (int j = 0; j < np; ++j) per_layer += pages * 4 * sp[j].per_cell;
+        size_t n = 0;
+        for (int il = 0; il < nl_; ++il) if (!gdn_[il].st.S) n += per_layer;
+        return n;
+    }
+
+    bool save_kv(int k, int a, int b, uint8_t* host, cudaStream_t s, std::string& err) override { return copy_kv(k, a, b, host, s, true, err); }
+    bool restore_kv(int k, int a, int b, const uint8_t* host, cudaStream_t s, std::string& err) override {
+        KvElastic* ke = k >= 0 && k < static_cast<int>(kes_.size()) ? kes_[k] : nullptr;
+        if (ke && !ke->ensure((b + 3) / 4 * 4, err)) return false;
+        return copy_kv(k, a, b, const_cast<uint8_t*>(host), s, false, err);
+    }
     bool ensure_ctx(int cells, std::string& err) override { KvElastic* k = slot_ < static_cast<int>(kes_.size()) ? kes_[slot_] : nullptr; return !k || k->ensure(cells, err); }   // the current slot's pools
 
 private:
@@ -630,6 +650,40 @@ private:
         return rb_stream_;
     }
     cudaStream_t rb_stream_ = nullptr;
+
+    // Q4-PCACHE: save_kv (out: device to host) / restore_kv, layer by layer in the order kv_span_bytes counts them
+    bool copy_kv(int k, int a, int b, uint8_t* host, cudaStream_t s, bool out, std::string& err) {
+        const char* what = out ? "save_kv" : "restore_kv";
+        if (!kv_span_bytes(a, b) || k < 0 || k >= S_) { err = std::string(what) + ": no such span or slot"; return false; }
+        cudaDeviceSynchronize();   // as save_slot: the batched steps run on worker streams
+        KvPoolSpec sp[4];
+        const int np = attn_kv_pool_specs(as_, max_ctx_, sp);
+        const size_t p0 = static_cast<size_t>(a / 4), pages = static_cast<size_t>((b + 3) / 4) - p0, rows = static_cast<size_t>(b / 4) - p0;
+        const size_t row = static_cast<size_t>(as_.ixd) * 4;
+        const cudaMemcpyKind dir = out ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
+        const int lo = k * nl_ * T_;
+        for (int il = 0; il < nl_; ++il) {
+            const int i = lo + il;
+            if (gdn_[i].st.S) continue;
+            if (attn_[i].pending) { err = std::string(what) + ": a verify window is pending"; return false; }
+            uint8_t* pools[4] = {};
+            if (attn_kv_pools(attn_[i].st, pools) != np) { err = std::string(what) + ": the KV pools do not match the format"; return false; }
+            for (int j = 0; j < np; ++j) {
+                const size_t page = 4 * sp[j].per_cell;
+                uint8_t* dev = pools[j] + p0 * page;
+                cudaMemcpyAsync(out ? static_cast<void*>(host) : static_cast<void*>(dev), out ? static_cast<const void*>(dev) : static_cast<const void*>(host), pages * page, dir, s);
+                host += pages * page;
+            }
+            if (rows) {
+                float* dev = attn_[i].st.ix_pooled + p0 * as_.ixd;
+                cudaMemcpyAsync(out ? static_cast<void*>(host) : static_cast<void*>(dev), out ? static_cast<const void*>(dev) : static_cast<const void*>(host), rows * row, dir, s);
+                host += rows * row;
+            }
+        }
+        const cudaError_t e = cudaStreamSynchronize(s);
+        if (e != cudaSuccess) { err = std::string(what) + ": " + cudaGetErrorString(e); return false; }
+        return true;
+    }
 
     void gdn_assign_scratch(void* base) { gdn_scratch_assign(gs_, maxn_, base, gsc_); }
 

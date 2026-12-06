@@ -273,6 +273,16 @@ int attn_kv_pool_specs(const AttnShape& s, int max_ctx, KvPoolSpec out[4]) {
     put(0, nkv * hd); put(1, scale); put(2, q4); return 3;   // k8v4: K int8 + its scales, V q4_0
 }
 
+int attn_kv_pools(const AttnState& st, uint8_t* out[4]) {
+    if (!attn_state_present(st)) return 0;
+    if (st.kv_fmt == kKvFp16) { out[0] = (uint8_t*) st.k_pool; out[1] = (uint8_t*) st.v_pool; return 2; }
+    if (st.kv_fmt == kKvInt8 || st.kv_fmt == kKvFp8) {
+        out[0] = (uint8_t*) st.k_q; out[1] = (uint8_t*) st.v_q; out[2] = (uint8_t*) st.k_scale; out[3] = (uint8_t*) st.v_scale; return 4;
+    }
+    if (st.kv_fmt == kKvQ4) { out[0] = st.k_q4; out[1] = st.v_q4; return 2; }
+    out[0] = (uint8_t*) st.k_q; out[1] = (uint8_t*) st.k_scale; out[2] = st.v_q4; return 3;   // k8v4
+}
+
 bool attn_state_assign_ext(const AttnShape& s, int max_ctx, void* base, uint8_t* const* pools, int n_pools, AttnState& o) {
     KvPoolSpec sp[4];
     if (!base || !pools || max_ctx % 4 != 0 || max_ctx < 8 || n_pools != attn_kv_pool_specs(s, max_ctx, sp)) return false;

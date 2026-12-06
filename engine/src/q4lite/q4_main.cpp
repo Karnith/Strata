@@ -102,6 +102,7 @@ struct Opts {
     int usage_swaps = 64;               // --usage-swaps N: swaps per round of the runtime expert usage tracking (0 = off)
     std::string usage_profile = "auto"; // --usage-profile PATH|auto|off: the per-user profile of the experts the runs really used (auto: STRATA_HOME/q4lite-usage/<model file>.bin)
     int slot_ckpt = -1;                 // Q4-CKPT (story-engine fork): --slot-ckpt N checkpoints kept per slot (q4_ckpt.hpp); -1 = STRATA_Q4_SLOT_CKPT, else 0 (off)
+    int prefix_cache = -1;              // Q4-PCACHE (story-engine fork): --prefix-cache MIB of host memory for checkpoints any slot resumes (q4_ckpt.hpp PrefixCache); -1 = STRATA_Q4_PREFIX_CACHE_MIB, else 0 (off)
     int turn_token = 248045;            // --turn-token ID: the token that opens a chat turn (<|im_start|>), the turn checkpoints' mark
     long long ram_budget_mib = -1;      // --ram-budget-mib N: pinned RAM the expert tier may hold; the coldest experts beyond it are read from the model file (the SSD tier). -1 auto: physical RAM less --ram-reserve-mib (2 GiB); 0: no limit
 };
@@ -168,6 +169,7 @@ bool parse_args(int argc, char** argv, Opts& o) {
         else if (a == "--ram-reserve-mib") g_ram_reserve_mib = static_cast<uint64_t>(std::max<long long>(0, std::atoll(next())));
         else if (a == "--ring-slots") o.ring_slots = std::atoi(next());
         else if (a == "--slot-ckpt") o.slot_ckpt = std::atoi(next());
+        else if (a == "--prefix-cache") o.prefix_cache = std::atoi(next());
         else if (a == "--turn-token") o.turn_token = std::atoi(next());
         else if (a == "--parallel" || a == "--batch" || a == "--slots") o.parallel = std::atoi(next());   // batch slots (continuous batching); 1 = one request at a time
         else if (a == "--par-test") o.par_test = true;   // --prompts FILE --gen N --parallel P: the prompts alone, then in batch slots together: per-slot ids compared, aggregate tok/s
@@ -646,6 +648,20 @@ int main(int argc, char** argv) {
             if (want > 0) {
                 sc.extra_info += " slot_ckpt=" + std::to_string(want);
                 std::fprintf(stderr, "strata-q4-lite: slot checkpoints on: %d per slot, %.1f MiB each, in host memory (turn token %d)\n", want, eng.ckpt_bytes() / 1048576.0, o.turn_token);
+            }
+            // Q4-PCACHE (q4_ckpt.hpp PrefixCache): off unless asked; it replaces the slots' own checkpoints.  INFO says prefix_cache=MIB (the server sends pin= / ckpt=0 then too)
+            int mib = o.prefix_cache;
+            if (mib < 0) { const char* e = std::getenv("STRATA_Q4_PREFIX_CACHE_MIB"); mib = e ? std::atoi(e) : 0; }
+            mib = std::max(mib, 0);
+            if (mib > 0 && (eng.ckpt_bytes() == 0 || eng.kv_span_bytes(0, PrefixCache::kBlock) == 0)) {
+                std::fprintf(stderr, "strata-q4-lite: note: the prefix cache is not available with this engine setup (the Loop): off\n");
+                mib = 0;
+            }
+            sc.prefix_cache_mib = mib;
+            if (mib > 0) {
+                sc.extra_info += " prefix_cache=" + std::to_string(mib);
+                std::fprintf(stderr, "strata-q4-lite: prefix cache on: %d MiB of host memory, shared by the slots; an entry is %.1f MiB of state plus %.1f MiB per %d tokens of cells (turn token %d)\n",
+                             mib, eng.ckpt_bytes() / 1048576.0, eng.kv_span_bytes(0, PrefixCache::kBlock) / 1048576.0, PrefixCache::kBlock, o.turn_token);
             }
         }
         sc.extra_info += " logprobs=1";   // Q4-LP (story-engine fork, q4_lp.hpp): the server sends logprobs= / allowed= only to an engine whose INFO says so

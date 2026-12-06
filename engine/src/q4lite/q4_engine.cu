@@ -372,6 +372,28 @@ bool Q4Engine::ckpt_restore(const std::vector<uint8_t>& in, std::string& err) {
     I.gdn_pos_dirty = true;   // the GDN host trackers follow pos() at the next forward
     return true;
 }
+
+size_t Q4Engine::kv_span_bytes(int a, int b) const {
+    if (!ckpt_bytes()) return 0;
+    return p_->mix->kv_span_bytes(a, b);
+}
+
+bool Q4Engine::kv_save(int a, int b, uint8_t* out, size_t n, std::string& err) {
+    Impl& I = *p_;
+    if (!n || n != kv_span_bytes(a, b)) { err = "kv_save: not a span of this engine"; return false; }
+    if (I.spec_open) { err = "kv_save: a speculative window is open"; return false; }
+    if (b > pos_) { err = "kv_save: cells above the position"; return false; }
+    if (!cu_ok(cudaStreamSynchronize(I.s), "kv_save", err)) return false;
+    return I.mix->save_kv(I.cur, a, b, out, I.s, err);
+}
+
+bool Q4Engine::kv_restore(int a, int b, const uint8_t* in, size_t n, std::string& err) {
+    Impl& I = *p_;
+    if (!n || n != kv_span_bytes(a, b)) { err = "kv_restore: not a span of this engine"; return false; }
+    if (I.spec_open) { err = "kv_restore: a speculative window is open"; return false; }
+    if (!cu_ok(cudaStreamSynchronize(I.s), "kv_restore", err)) return false;
+    return I.mix->restore_kv(I.cur, a, b, in, I.s, err);
+}
 int Q4Engine::slot() const { return p_ ? p_->cur : 0; }
 int Q4Engine::slot_pos(int k) const { return !p_ || k < 0 || k >= p_->nslots ? 0 : (k == p_->cur ? pos_ : p_->slots[k].pos); }
 

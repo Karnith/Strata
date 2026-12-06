@@ -87,6 +87,12 @@ public:
     size_t ckpt_bytes() const;
     bool ckpt_save(std::vector<uint8_t>& out, std::string& err);
     bool ckpt_restore(const std::vector<uint8_t>& in, std::string& err);
+    // ---- Q4-PCACHE (story-engine fork, q4_ckpt.hpp PrefixCache): the CURRENT slot's attention cells [a, b) (every KV pool and the indexer's pooled rows; a a
+    // multiple of 4, b <= pos() for a save) into / out of host memory of kv_span_bytes(a, b) (0: not supported).  With ckpt_save they make a checkpoint that
+    // needs nothing of the slot it came from: restored with kv_restore (every span below its position) and then ckpt_restore, any slot resumes it.
+    size_t kv_span_bytes(int a, int b) const;
+    bool kv_save(int a, int b, uint8_t* out, size_t n, std::string& err);
+    bool kv_restore(int a, int b, const uint8_t* in, size_t n, std::string& err);
     // one decode step of B sequences: row r = ids[r] in slot slots[r] (distinct) at that slot's next position; logits [B][V] and / or the greedy token of each row
     bool forward_batch(const int* slots, const int* ids, int B, std::vector<float>* logits, std::string& err, int* argmax_out = nullptr);
     // the joint read of several prompts: segment j = lens[j] consecutive tokens of slot slots[j] (distinct) from that slot's position (ids = the segments one after the other, at most max_tokens in all);

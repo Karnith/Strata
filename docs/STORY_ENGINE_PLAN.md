@@ -321,9 +321,57 @@ Answers problem 7.
   - On the container: a user's request behind three long ones, with the three marked and not marked.
   - Then R-011's three entrances, and R-020's three minds on two slots.
 
+### Phase 6: the prefix cache on Qwen4 (problem 4)
+
+Why: phase 4's checkpoints did not reuse much in storyaiapp's replay (2026-12-05, phase 3's container, 3 checkpoints a
+slot). In turns 60 to 65 the streamed calls resumed 2 times out of 17. Narrator (about 9,900 tokens) resumed 0 of 6,
+chapter (about 11,000) 0 of 4, state update (about 21,000) 2 of 7. The engine's log had 26 resumes against 100 misses.
+A checkpoint needs its slot's own attention cells. storyaiapp sends about 30 kinds of call a turn over 3 slots. A call
+that starts differently reads its slot from token 0 and drops every checkpoint there. Flash-Next's conversation cache
+sets a whole conversation aside, cells included, so its monitor rarely showed 0 reused.
+
+- **Built (2026-12-05), off unless asked:** `STRATA_Q4_PREFIX_CACHE_MIB=N` in the container (from the shell:
+  `STRATA_Q4_PREFIX_CACHE_MIB=8192 docker-compose -f docker-compose.qwen4.yml up -d`), or the engine's
+  `--prefix-cache N`: N MiB of RAM for entries any slot can resume. It replaces the per-slot checkpoints. `PrefixCache`
+  in `engine/src/q4lite/q4_ckpt.hpp` has the rules. The cells are copied by `Q4Engine::kv_save` / `kv_restore`
+  (`q4_engine.cu`) and the mixers' `save_kv` / `restore_kv` (`q4_mixers_fn.cu`).
+  - **What an entry holds:** a phase 4 checkpoint (63.1 MiB) and the attention cells below its position: every KV
+    pool's pages and the indexer's pooled rows. That is about 5.6 MiB per 256 tokens on Balanced at fp16 (about 21 KiB
+    a token, computed from the shapes, not measured): about 480 MiB for a 22,000-token story.
+  - **Shared cells:** the cells are kept in blocks of 256 tokens. A block's key is a hash of every token up to its end,
+    and entries share blocks. Prompts that start alike (the story's brief, about 2,400 tokens) keep those cells once.
+  - **Found by the tokens:** an entry is used when its tokens are exactly the start of the new prompt, never by the hash
+    alone.
+  - **Restored into any slot:** the blocks the slot already holds (it shares those tokens with the prompt) are not
+    copied again. Then the state is restored.
+  - **Room:** the least recently used entry goes when the budget is full, and a block goes with its last entry.
+  - **Where:** phase 4's marks (the last two `<|im_start|>` and `pin=N`), plus the first two `<|im_start|>` at least 256
+    tokens in: the end of a brief that several kinds of call share.
+  - **The answer:** a resumed prompt reads on from cells another read made, on that read's chunk grid. It is the same
+    prompt with the same values, but not always the same in every bit as a cold read. The MTP drafter keeps its old rows
+    (as phase 4 does), which can only lower its draft rate.
+  - **The engine says** `prefix_cache=N` in its INFO line (the server sends `pin=` / `ckpt=0` then too). It writes one
+    line per entry saved, used or missed (`q4-lite: slot 1: resumed from the cache entry at 2304 (12 tokens shared with
+    the slot, 2304 copied)`).
+- **Checked:** `engine/src/q4lite/q4_pcache_test.cpp` on a fake engine without a GPU. The fake's state refuses to
+  restore unless the cells below it hold its tokens. The checks cover:
+  - restore into a scrambled slot;
+  - an exact match only, and the prompt's last token never resumed;
+  - shared blocks counted once, and blocks the slot holds not copied again;
+  - the budget: least recently used first, an entry larger than the budget refused without dropping the others;
+  - a save that fails half way gives back what it took.
+
+  Build: `g++ -std=c++17 -I. -I../ling32 -I../../include -I<cuda>/include q4_pcache_test.cpp` (in the build image).
+  The engine builds for CUDA (sm_89). **Not yet checked on the card.**
+- **Not checked:** HIP (as in phase 4); `--parallel 1`; how the copies weigh on the other slots' decode (each copy
+  waits for the GPU, as a checkpoint does).
+- **Measured next:** storyaiapp's three sample requests (its `data/qwen4/requests`: mind, notes, mind, sharing the
+  brief and the opening), with the cache on and off. Then the replay: cached tokens per call and the time per turn,
+  against phase 4 and Flash-Next's run C.
+
 ### Later, each only if the numbers ask for it
 
-- Setting a conversation aside on Qwen4 (problem 4).
+- Setting a conversation aside on Qwen4 (problem 4): phase 6.
 - Tools together with a structured answer (problem 11).
 - A clear answer instead of a 502 when a structured answer reaches its cap (problem 10). First check what 0.2.28
   does.

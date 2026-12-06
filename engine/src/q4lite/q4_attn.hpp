@@ -68,6 +68,7 @@ size_t attn_state_bytes_ext(const AttnShape& s, int max_ctx);           // Q4-EL
 // one KV array of an attention layer (the pools of the current KV format: fp16 2, int8 / fp8 4, q4_0 2, k8v4 3 arrays): bytes per position and for max_ctx positions
 struct KvPoolSpec { uint64_t per_cell = 0, full = 0; };
 int attn_kv_pool_specs(const AttnShape& s, int max_ctx, KvPoolSpec out[4]);   // the count, in the order attn_state_assign_ext takes the pools
+int attn_kv_pools(const AttnState& st, uint8_t* out[4]);   // Q4-PCACHE (story-engine fork): a carved state's pool pointers in that order (the count; 0: none)
 bool attn_state_assign_ext(const AttnShape& s, int max_ctx, void* base, uint8_t* const* pools, int n_pools, AttnState& out);
 void attn_state_reset(const AttnShape& s, const AttnState& st, cudaStream_t stream);
 // Q4-CKPT (story-engine fork, q4_ckpt.hpp): the indexer state of one attention layer at position `pos` (>= 1) of its sequence, into / out of host memory of

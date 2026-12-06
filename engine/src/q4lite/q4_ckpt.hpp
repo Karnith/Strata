@@ -12,6 +12,16 @@
 //
 // Valid while the KV cells below P still hold its tokens: every time a slot is fed from a position r, its checkpoints above r are dropped (keep_upto).  Off by
 // default (--slot-ckpt 0 / STRATA_Q4_SLOT_CKPT unset): nothing here runs and the engine answers byte for byte as before.
+//
+// Q4-PCACHE (the same fork, problem 4 of the plan): checkpoints any slot can resume.  A slot checkpoint needs its slot's own KV cells, so a slot that reads
+// another prompt from below P loses it; with many kinds of call over a few slots (storyai's) that is most of them.  An entry of the PrefixCache holds the carried
+// state at P (ckpt_save) AND the attention cells below P (Q4Engine::kv_save: about 21 KiB a token on Qwen4-35B-A3B at fp16), so whichever slot reads a prompt
+// that starts with the entry's tokens restores it.  The cells are kept in blocks of kBlock tokens keyed by a hash of every token up to the block's end and are
+// shared by the entries: prompts that start alike (a story's brief) hold those blocks once.  An entry is found by comparing its tokens exactly, never by the hash
+// alone.  A budget in MiB of host memory (--prefix-cache / STRATA_Q4_PREFIX_CACHE_MIB, 0 = off) drops the least recently used entry; a block goes with its last
+// entry.  With the cache on the slots keep no checkpoints of their own (their saves become entries) and two more marks are taken: the first two turn tokens at
+// least kBlock tokens in (the end of a brief that several kinds of call share).  The cells come from whichever read made them first, so a resumed prompt is the
+// same prompt read on that read's chunk grid: equal in value to a cold read, not always equal in every bit.
 #pragma once
 
 #include "q4_engine.hpp"
@@ -20,26 +30,174 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace strata::q4lite {
 
 struct CkptMarks {
-    int m[3] = {-1, -1, -1};   // the last turn token, the turn token before it, the pin
+    int m[5] = {-1, -1, -1, -1, -1};   // the last turn token, the turn token before it, the pin; Q4-PCACHE: the first two turn tokens at least 256 in
 };
 
-// the marks of a prompt (positions 1 .. T0-1; -1 = none)
-inline CkptMarks ckpt_marks(const std::vector<int>& ids, int turn_tok, int pin, bool turns) {
+// the marks of a prompt (positions 1 .. T0-1; -1 = none).  front (Q4-PCACHE): also the first two turn tokens at position 256 or later
+inline CkptMarks ckpt_marks(const std::vector<int>& ids, int turn_tok, int pin, bool turns, bool front = false) {
     CkptMarks k;
     const int T0 = static_cast<int>(ids.size());
     if (turns && turn_tok >= 0) {
         int n = 0;
         for (int i = T0 - 1; i >= 1 && n < 2; --i)
             if (ids[static_cast<size_t>(i)] == turn_tok) k.m[n++] = i;
+        n = 0;
+        for (int i = 256; front && i < T0 && n < 2; ++i)
+            if (ids[static_cast<size_t>(i)] == turn_tok) k.m[3 + n++] = i;
     }
     if (pin >= 1 && pin < T0) k.m[2] = pin;
     return k;
 }
+
+// ---- Q4-PCACHE: checkpoints with their KV cells, shared by every slot (see the top of this file)
+class PrefixCache {
+public:
+    static constexpr int kBlock = 256;
+
+    void set_budget_mib(int mib) { budget_ = static_cast<size_t>(std::max(0, mib)) << 20; }
+    bool on() const { return budget_ > 0; }
+    size_t bytes() const { return bytes_; }
+    size_t count() const { return list_.size(); }
+    int pos_of(int i) const { return list_[static_cast<size_t>(i)].pos; }
+
+    // the entry to resume `ids` from: the longest whose tokens are ids[0 .. pos) with pos <= limit (-1: none)
+    int best(const std::vector<int>& ids, int limit) const {
+        int b = -1;
+        for (size_t i = 0; i < list_.size(); ++i) {
+            const Entry& e = list_[i];
+            if (e.pos > limit || e.pos > static_cast<int>(ids.size()) || (b >= 0 && e.pos <= list_[static_cast<size_t>(b)].pos)) continue;
+            if (std::equal(e.tok.begin(), e.tok.end(), ids.begin())) b = static_cast<int>(i);
+        }
+        return b;
+    }
+
+    // entry i into the engine's CURRENT slot; its cells [0, valid) already hold the entry's tokens (the blocks wholly below are not copied again).  copied: the
+    // tokens whose cells were copied.  A failure leaves the slot unusable: the caller resets it.
+    template <class Eng>   // Q4Engine (a template so that q4_pcache_test.cpp can run it on a host-only fake)
+    bool restore(Eng& eng, int i, int valid, uint64_t tick, int& copied, std::string& err) {
+        Entry& e = list_[static_cast<size_t>(i)];
+        const int n = e.pos / kBlock;
+        copied = 0;
+        for (int b = 0; b < n; ++b) {
+            if ((b + 1) * kBlock <= valid) continue;
+            auto it = blocks_.find(e.keys[static_cast<size_t>(b)]);
+            if (it == blocks_.end()) { err = "a block of the entry is missing"; return false; }
+            if (!eng.kv_restore(b * kBlock, (b + 1) * kBlock, it->second.buf.data(), it->second.buf.size(), err)) return false;
+            copied += kBlock;
+        }
+        if (e.pos > n * kBlock) {
+            if (!eng.kv_restore(n * kBlock, e.pos, e.tail.data(), e.tail.size(), err)) return false;
+            copied += e.pos - n * kBlock;
+        }
+        if (!eng.ckpt_restore(e.state, err)) return false;
+        e.used = tick;
+        return true;
+    }
+
+    // the engine's current slot at pos() as the entry of ids[0 .. pos()) (`ids`: the prompt the slot is reading).  A failed save is only a missed optimisation.
+    template <class Eng>
+    bool save(Eng& eng, const std::vector<int>& ids, uint64_t tick, int slot) {
+        const int pos = eng.pos();
+        if (pos < 1 || pos > static_cast<int>(ids.size())) return false;
+        for (Entry& e : list_)
+            if (e.pos == pos && std::equal(e.tok.begin(), e.tok.end(), ids.begin())) { e.used = tick; return true; }
+        const int n = pos / kBlock;
+        std::vector<uint64_t> keys(static_cast<size_t>(n));
+        uint64_t h = 0x243F6A8885A308D3ull;
+        for (int b = 0; b < n; ++b) {
+            for (int t = b * kBlock; t < (b + 1) * kBlock; ++t) h = mix(h, ids[static_cast<size_t>(t)]);
+            keys[static_cast<size_t>(b)] = h;
+        }
+        const size_t blk = eng.kv_span_bytes(0, kBlock), tail_n = pos > n * kBlock ? eng.kv_span_bytes(n * kBlock, pos) : 0, state_n = eng.ckpt_bytes();
+        if (!blk || !state_n || (pos > n * kBlock && !tail_n)) return false;
+        int fresh = 0;
+        for (uint64_t k : keys) {
+            auto it = blocks_.find(k);
+            if (it == blocks_.end()) ++fresh;
+            else ++it->second.refs;   // held while older entries make room
+        }
+        const size_t own = state_n + tail_n + static_cast<size_t>(pos) * sizeof(int) + keys.size() * sizeof(uint64_t);
+        const size_t need = own + static_cast<size_t>(fresh) * blk, held = static_cast<size_t>(n - fresh) * blk;
+        if (need + held <= budget_)
+            while (bytes_ + need > budget_ && !list_.empty()) drop(lru());
+        if (bytes_ + need > budget_) {
+            release(keys);
+            std::fprintf(stderr, "q4-lite: slot %d: no cache entry at %d (%.0f MiB needed, the budget is %.0f MiB)\n", slot, pos, (need + held) / 1048576.0, budget_ / 1048576.0);
+            return false;
+        }
+        std::string err;
+        bool ok = true;
+        for (int b = 0; ok && b < n; ++b) {
+            const uint64_t k = keys[static_cast<size_t>(b)];
+            if (blocks_.count(k)) continue;
+            Block nb;
+            nb.buf.resize(blk);
+            if (!(ok = eng.kv_save(b * kBlock, (b + 1) * kBlock, nb.buf.data(), blk, err))) break;
+            nb.refs = 1;
+            blocks_.emplace(k, std::move(nb));
+            bytes_ += blk;
+        }
+        Entry e;
+        if (ok && tail_n) {
+            e.tail.resize(tail_n);
+            ok = eng.kv_save(n * kBlock, pos, e.tail.data(), tail_n, err);
+        }
+        if (ok) ok = eng.ckpt_save(e.state, err);
+        if (!ok) {
+            release(keys);   // the blocks it held and the ones it made (a key not made is not in the map)
+            std::fprintf(stderr, "q4-lite: slot %d: no cache entry at %d (%s)\n", slot, pos, err.c_str());
+            return false;
+        }
+        e.pos = pos;
+        e.used = tick;
+        e.tok.assign(ids.begin(), ids.begin() + pos);
+        e.keys = std::move(keys);
+        e.own = own;
+        bytes_ += own;
+        list_.push_back(std::move(e));
+        std::fprintf(stderr, "q4-lite: slot %d: cache entry at %d (%d new blocks; %zu entries, %.0f of %.0f MiB)\n", slot, pos, fresh, list_.size(), bytes_ / 1048576.0, budget_ / 1048576.0);
+        return true;
+    }
+
+private:
+    struct Block { std::vector<uint8_t> buf; int refs = 0; };
+    struct Entry { int pos = 0; uint64_t used = 0; size_t own = 0; std::vector<int> tok; std::vector<uint64_t> keys; std::vector<uint8_t> tail, state; };
+
+    static uint64_t mix(uint64_t h, int t) {   // splitmix64 of the running hash and the token
+        uint64_t z = h ^ (static_cast<uint64_t>(static_cast<uint32_t>(t)) + 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    }
+    size_t lru() const {
+        size_t b = 0;
+        for (size_t i = 1; i < list_.size(); ++i) if (list_[i].used < list_[b].used) b = i;
+        return b;
+    }
+    // one reference less on every block of `keys` that is in the map; a block nobody holds goes
+    void release(const std::vector<uint64_t>& keys) {
+        for (uint64_t k : keys) {
+            auto it = blocks_.find(k);
+            if (it != blocks_.end() && --it->second.refs <= 0) { bytes_ -= it->second.buf.size(); blocks_.erase(it); }
+        }
+    }
+    void drop(size_t i) {
+        Entry& e = list_[i];
+        release(e.keys);
+        bytes_ -= e.own;
+        list_.erase(list_.begin() + static_cast<long>(i));
+    }
+
+    size_t budget_ = 0, bytes_ = 0;
+    std::vector<Entry> list_;
+    std::unordered_map<uint64_t, Block> blocks_;
+};
 
 // a chunk of the prompt read ended at `end`, the next one (if any) holds `next` tokens: true when a mark lies in [end, end + next) or at `end` itself
 inline bool ckpt_due(const CkptMarks& k, int start, int end, int next) {
@@ -54,7 +212,14 @@ public:
     struct C { int pos = 0; uint64_t used = 0; std::vector<uint8_t> buf; };
 
     void set_cap(int cap) { cap_ = std::max(0, cap); }
-    bool on() const { return cap_ > 0; }
+    // Q4-PCACHE: with a cache that is on, this slot's saves become entries of that cache (`tok`: the slot's tokens, the prompt it reads) and its own list stays empty
+    void bind(PrefixCache* pc, const std::vector<int>* tok) {
+        pc_ = pc && pc->on() && tok ? pc : nullptr;
+        tok_ = tok;
+        if (pc_) cap_ = 0;
+    }
+    PrefixCache* shared() const { return pc_; }
+    bool on() const { return cap_ > 0 || pc_ != nullptr; }
     // the checkpoint to resume from: the largest position <= limit (-1: none)
     int best(int limit) const {
         int b = -1;
@@ -79,6 +244,7 @@ public:
     }
     // save the engine's current slot (at E.pos()); the least recently used checkpoint makes room.  A failed save is only a missed optimisation.
     bool save(Q4Engine& E, uint64_t tick, int slot) {
+        if (pc_) return pc_->save(E, *tok_, tick, slot);
         const int pos = E.pos();
         for (C& c : list_) if (c.pos == pos) { c.used = tick; return true; }
         std::vector<uint8_t> buf;
@@ -102,14 +268,34 @@ public:
 
 private:
     int cap_ = 0;
+    PrefixCache* pc_ = nullptr;
+    const std::vector<int>* tok_ = nullptr;
     std::vector<C> list_;
     std::vector<std::vector<uint8_t>> spare_;   // one dropped checkpoint's memory, for the next save
 };
 
 // the start of a slot's next request: `start` from the extension rule (the slot's held tokens are a prefix of the prompt); 0 there = look for a checkpoint
 // at or below `common` (the tokens the prompt shares with the slot) and below T0.  Restores it into the engine's CURRENT slot and returns its position (0: none).
-inline int ckpt_resume(Q4Engine& E, SlotCkpts& ck, int slot, int common, int T0, uint64_t tick) {
+// Q4-PCACHE: with a shared cache, the longest entry that starts `ids` (the new prompt); `fed` is how many of the slot's tokens its cells hold (with `common`,
+// the cells that need no copy).  A failed restore returns 0 and the caller resets the slot.
+inline int ckpt_resume(Q4Engine& E, SlotCkpts& ck, int slot, int common, int T0, uint64_t tick, const std::vector<int>& ids, int fed) {
     if (!ck.on()) return 0;
+    if (PrefixCache* pc = ck.shared()) {
+        const int i = pc->best(ids, T0 - 1);
+        if (i < 0) {
+            if (pc->count()) std::fprintf(stderr, "q4-lite: slot %d: no cache entry starts this prompt (%zu entries)\n", slot, pc->count());
+            return 0;
+        }
+        const int valid = std::max(0, std::min({common, fed, E.pos()}));
+        int copied = 0;
+        std::string err;
+        if (!pc->restore(E, i, valid, tick, copied, err)) {
+            std::fprintf(stderr, "q4-lite: slot %d: cache entry at %d not restored (%s)\n", slot, pc->pos_of(i), err.c_str());
+            return 0;
+        }
+        std::fprintf(stderr, "q4-lite: slot %d: resumed from the cache entry at %d (%d tokens shared with the slot, %d copied)\n", slot, pc->pos_of(i), common, copied);
+        return pc->pos_of(i);
+    }
     const int i = ck.best(std::min(common, T0 - 1));
     if (i < 0) {
         if (ck.count()) std::fprintf(stderr, "q4-lite: slot %d: no checkpoint at or below %d of the %d shared tokens\n", slot, std::min(common, T0 - 1), common);

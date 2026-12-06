@@ -55,6 +55,9 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
     std::vector<CkptMarks> mk(S);
     uint64_t tick = 0;
     for (SlotCkpts& c : ck) c.set_cap(cfg.slot_ckpt);
+    PrefixCache pc;                 // Q4-PCACHE (q4_ckpt.hpp): one cache for every slot; off without --prefix-cache
+    pc.set_budget_mib(cfg.prefix_cache_mib);
+    for (int k = 0; k < S; ++k) ck[static_cast<size_t>(k)].bind(&pc, &sl[static_cast<size_t>(k)].tok);
     LineInput in;
     in.start();
     std::string line, err;
@@ -93,10 +96,10 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         }
         int start = 0;
         if (!mm_req && s.fed > 0 && E.pos() == s.fed && common >= s.fed && s.fed < T0) start = s.fed;
-        if (start == 0 && !mm_req && (start = ckpt_resume(E, ck[0], 0, common, T0, ++tick)) > 0) s.fed = start;   // Q4-CKPT
+        if (start == 0 && !mm_req && (start = ckpt_resume(E, ck[0], 0, common, T0, ++tick, q.ids, s.fed)) > 0) s.fed = start;   // Q4-CKPT
         if (start == 0) { E.reset(); s.fed = 0; }
         ck[0].keep_upto(start);
-        const CkptMarks km = ck[0].on() && !mm_req ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt) : CkptMarks{};
+        const CkptMarks km = ck[0].on() && !mm_req ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt, ck[0].shared() != nullptr) : CkptMarks{};
         if (spec) spec->resume_at(start);
         s.tok.assign(q.ids.begin(), q.ids.end());
         if (start > 0) proto("RESUME %d", start);
@@ -238,10 +241,10 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         int start = 0;
         if (s.fed > 0 && E.slot_pos(k) == s.fed && common >= s.fed && s.fed < T0) start = s.fed;
         E.select_slot(k);
-        if (start == 0 && (start = ckpt_resume(E, ck[k], k, common, T0, ++tick)) > 0) s.fed = start;   // Q4-CKPT
+        if (start == 0 && (start = ckpt_resume(E, ck[k], k, common, T0, ++tick, q.ids, s.fed)) > 0) s.fed = start;   // Q4-CKPT
         if (start == 0) { E.reset(); s.fed = 0; }
         ck[k].keep_upto(start);
-        mk[k] = ck[k].on() ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt) : CkptMarks{};
+        mk[k] = ck[k].on() ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt, ck[k].shared() != nullptr) : CkptMarks{};
         if (k == 0 && spec) spec->reset();   // slot 0 is about to move without the drafter
         s.tok.assign(q.ids.begin(), q.ids.end());
         s.start = start;

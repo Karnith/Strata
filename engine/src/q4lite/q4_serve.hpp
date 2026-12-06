@@ -62,6 +62,7 @@ struct ServeCfg {
     LookupCfg lookup;                                 // host draft sources (--lookup / --num-draft); off by default
     Q4Vision* vision = nullptr;                       // --vision: the picture reader (header checked, weights on the card at the first picture); null = pictures are off (ERR image)
     int slot_ckpt = 0;                                // Q4-CKPT (story-engine fork, q4_ckpt.hpp): checkpoints kept per slot (--slot-ckpt / STRATA_Q4_SLOT_CKPT); 0 = off
+    int prefix_cache_mib = 0;                         // Q4-PCACHE (q4_ckpt.hpp PrefixCache): checkpoints with their KV cells, any slot resumes them (--prefix-cache / STRATA_Q4_PREFIX_CACHE_MIB); 0 = off
     int turn_tok = 248045;                            // the token that opens a chat turn (<|im_start|>): the turn checkpoints' mark (--turn-token)
 };
 
@@ -384,6 +385,9 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
     if (cfg.mtp) spec.reset(new SpecDecoder(E, *cfg.mtp, cfg.spec_k));
     SlotCkpts ck;                 // Q4-CKPT (story-engine fork, q4_ckpt.hpp): off without --slot-ckpt, and with the Loop
     ck.set_cap(cfg.loop_passes >= 2 ? 0 : cfg.slot_ckpt);
+    PrefixCache pc;               // Q4-PCACHE: off without --prefix-cache (and with the Loop)
+    pc.set_budget_mib(cfg.loop_passes >= 2 ? 0 : cfg.prefix_cache_mib);
+    ck.bind(&pc, &tok);
     uint64_t tick = 0;
     if (spec && cfg.lookup.enabled()) {
         spec->set_lookup(cfg.lookup, static_cast<size_t>(max_ctx) + 4096);
@@ -437,13 +441,13 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
         int start = 0;
         if (!mm_req && fed > 0 && E.pos() == fed && common >= fed && fed < T0) start = fed;   // the resident state is a prefix of this prompt (never for a picture request)
         if (start > 0 && bypass != res_bypass) start = 0;
-        if (start == 0 && !mm_req && (start = ckpt_resume(E, ck, 0, common, T0, ++tick)) > 0) fed = start;   // Q4-CKPT
+        if (start == 0 && !mm_req && (start = ckpt_resume(E, ck, 0, common, T0, ++tick, q.ids, fed)) > 0) fed = start;   // Q4-CKPT
         if (start == 0) {
             E.reset();
             fed = 0;
         }
         ck.keep_upto(start);
-        const CkptMarks km = ck.on() && !mm_req ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt) : CkptMarks{};
+        const CkptMarks km = ck.on() && !mm_req ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt, ck.shared() != nullptr) : CkptMarks{};
         if (cfg.loop_passes >= 2) { E.set_loop_bypass(bypass); res_bypass = bypass; }
         if (spec) spec->resume_at(start);   // keeps the drafter only when it covers exactly the resident positions
         tok.assign(q.ids.begin(), q.ids.end());

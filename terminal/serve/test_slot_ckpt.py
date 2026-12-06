@@ -30,7 +30,15 @@ class TheEngineSaysSo(unittest.TestCase):
 
     def test_another_engine_never(self):
         self.assertFalse(slot_ckpt.engine_takes(Engine(q4s=False, info={"slot_ckpt": "3"})))
+        self.assertFalse(slot_ckpt.engine_takes(Engine(q4s=False, info={"prefix_cache": "8192"})))
         self.assertFalse(slot_ckpt.engine_takes(object()))
+
+    def test_the_prefix_cache_takes_them_too(self):
+        """Q4-PCACHE: an engine with the shared cache (and no per-slot checkpoints) gets pin= and ckpt=0 as well."""
+        self.assertTrue(slot_ckpt.engine_takes(Engine(info={"prefix_cache": "8192"})))
+        self.assertTrue(slot_ckpt.engine_takes(Engine(info={"slot_ckpt": "x", "prefix_cache": "64"})))
+        for info in ({"prefix_cache": "0"}, {"prefix_cache": "x"}, {"prefix_cache": None}):
+            self.assertFalse(slot_ckpt.engine_takes(Engine(info=info)), info)
 
 
 class TheKeys(unittest.TestCase):
