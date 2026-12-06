@@ -11,7 +11,8 @@ gets, in its choice beside the message, one entry for each value the schema make
 
     "strata_value_probs": {
         "q1": {"value": "B", "token": " \\"B", "logprob": -0.04,
-               "top_logprobs": [{"token": " \\"B", "logprob": -0.04, "bytes": [...]}, {"token": " \\"A", ...}, ...]},
+               "top_logprobs": [{"token": " \\"B", "logprob": -0.04, "bytes": [...]}, {"token": " \\"A", ...}, ...],
+               "allowed_top_logprobs": [{"token": " \\"B", "logprob": -0.03, "bytes": [...]}, ...]},
         "slips[0].kind": {...}
     }
 
@@ -20,7 +21,11 @@ gets, in its choice beside the message, one entry for each value the schema make
       two options start with the same token, that value tells it nothing.
     - top_logprobs: the request's own top_logprobs, or TOP (10) when it names none.  The logprobs are the model's
       before temperature and penalties (as every logprob Strata gives).
-    - A path is the property names from the top, with [i] for an array's items ("slips[0].kind").
+    - allowed_top_logprobs: the entries of top_logprobs the schema allows at that place (an option of the enum, true or
+      false; never a token that leaves the JSON or the value's type), renormalised so they sum to 1.  The same check as
+      strata_constrained's (serve/constrained.py); there only when the schema is one it holds (no anyOf, $ref, ...),
+      and left out from the first place where the answer's text is not what that check allows.
+    - A path is the property names from the top, with [i] for an array's items ("slips[0].kind"); "$" is the answer itself.
     - The response's own "logprobs" stays out unless the request asked for it.
     - Without the field, or without a json_schema response_format, nothing changes.  A value whose token cannot be
       found (the reply's tokens do not spell its text) is left out.  A failed structured answer (the 502) has none.
@@ -34,9 +39,11 @@ from __future__ import annotations
 
 import bisect
 import json
+import math
 import re
 from dataclasses import dataclass
 
+from serve import constrained
 from serve.server_parts.core import top_logprobs
 from serve.structured import extract_json
 
@@ -235,6 +242,8 @@ def compute(choice: dict, schema: dict) -> dict:
         starts.append(at)
         at += len(e["token"])
     out = {}
+    checker = constrained.Checker(schema) if constrained.unsupported(schema) is None else None
+    fed = base                                                       # (the text the checker has read, up to here)
     for path, n in found:
         first = n.start + (1 if isinstance(n.value, str) else 0)     # a string's first character, after its quote
         if isinstance(n.value, str) and not n.value:
@@ -245,6 +254,26 @@ def compute(choice: dict, schema: dict) -> dict:
         if i < 0 or not (starts[i] <= base + first < starts[i] + len(entries[i]["token"])):
             continue
         e = entries[i]
-        out[path or "$"] = {"value": n.value, "token": e["token"], "logprob": e["logprob"],
-                            "top_logprobs": e.get("top_logprobs") or []}
+        item = out[path or "$"] = {"value": n.value, "token": e["token"], "logprob": e["logprob"],
+                                   "top_logprobs": e.get("top_logprobs") or []}
+        if checker is not None and starts[i] >= fed:
+            if checker.accept(raw[fed:starts[i]].encode("utf-8")):
+                fed = starts[i]
+                item["allowed_top_logprobs"] = _renormalised([a for a in item["top_logprobs"] if checker.allows(_bytes(a))])
+            else:
+                checker = None                                       # not what the schema allows: no lists from here on
     return out
+
+
+def _bytes(entry) -> bytes:
+    b = entry.get("bytes")
+    return bytes(b) if isinstance(b, list) else str(entry.get("token", "")).encode("utf-8")
+
+
+def _renormalised(entries: list) -> list:
+    """The entries with their logprobs renormalised over them (they sum to 1)."""
+    if not entries:
+        return []
+    top = max(e["logprob"] for e in entries)
+    lse = top + math.log(sum(math.exp(e["logprob"] - top) for e in entries))
+    return [{"token": e["token"], "logprob": e["logprob"] - lse, "bytes": list(_bytes(e))} for e in entries]

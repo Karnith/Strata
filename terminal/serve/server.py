@@ -351,6 +351,7 @@ from serve import slot_priority  # noqa: E402   (the story-engine fork: strata_p
 from serve import q4_metrics  # noqa: E402   (the story-engine fork: Qwen4's experts in VRAM for the monitors)
 from serve import error_text  # noqa: E402   (the story-engine fork: strata_error_text)
 from serve import value_probs  # noqa: E402   (the story-engine fork: strata_value_probs)
+from serve import constrained  # noqa: E402   (the story-engine fork: strata_constrained)
 from serve import slot_trace  # noqa: E402   (the story-engine fork: STRATA_SLOT_TRACE)
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
@@ -6545,6 +6546,7 @@ class Service:
         slot_priority.check_request(req)                # (the fork) ... and a bad strata_priority
         error_text.check_request(req)                   # (the fork) ... and a bad strata_error_text
         value_probs.check_request(req)                  # (the fork) ... and a bad strata_value_probs
+        constrained.check_request(req)                  # (the fork) ... and a bad strata_constrained
         lp = req.get("loop_passes")
         if lp is None:
             return
@@ -6673,6 +6675,9 @@ class Service:
         recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
         looped, next_loop_check = False, LOOP_CHECK_EVERY       # #728: reasoning that repeats whole passages
         raw_ids = []                                    # every generated id (STRATA_DEBUG: dump raw model text)
+        con = getattr(cancel, "_strata_constraint", None)   # (the fork) strata_constrained: a constrained.Run (serve/constrained.py)
+        if con is not None:
+            slot_trace.note(cancel, fixed=0)
         admission_rejected = False                      # #3040: the engine's batch slots refused it before it read anything
         emb, self.embeddings.path = getattr(self.embeddings, "path", None), None   # this run's to delete now
         img_keys, self.embeddings.keys = getattr(self.embeddings, "keys", None), None
@@ -6822,6 +6827,7 @@ class Service:
                             else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
+                        slip = None                     # (the fork) strata_constrained: the answer's token the schema forbids
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
                         opens = False                   # the thinking is over: write the forced call's opening
                         try:
@@ -6847,6 +6853,10 @@ class Service:
                                 if trace is not None and trace["first_token_s"] is None:
                                     with self.status_lock:
                                         trace["first_token_s"] = round(time.perf_counter() - trace["_clock"], 3)
+                                if con is not None and getattr(parser, "state", None) == "content" and not con.takes(t):
+                                    n -= 1              # (the fork) strata_constrained: not taken; the pass ends and fix() below
+                                    slip = t            # writes what the schema allows in its place
+                                    break
                                 if t in self.stop_ids:
                                     if force and parser.state == "reasoning" and parser.buf == THINK_END:
                                         opens = True    # #537: the held </think> was the end: the call opens there
@@ -6961,6 +6971,29 @@ class Service:
                                   "reads its prompt from the start", flush=True)
                             finish = "length"
                             break
+                        if slip is not None and not cancel.is_set():
+                            # (the fork) strata_constrained: the model's most likely token the schema allows takes the slip's
+                            # place, or the server writes the shortest valid end (serve/constrained.py)
+                            extra, ended = con.fix(self.engine, prompt + seg, pass_sampling, cancel,
+                                                   lp_k=top_logprobs(sampling or {}), hold_key=HOLD_KEY)
+                            slot_trace.note(cancel, fixed=con.replaced)
+                            print(f"[strata] constrained: token {n + 1} of the reply replaced ({con.last}; "
+                                  f"{con.replaced} in this answer)", flush=True)
+                            for t in extra:
+                                n += 1
+                                raw_ids.append(t)
+                                evs = cut(parser.feed(detok.push(t)))
+                                self._note(n, evs, st, rate)
+                                for ev in evs:
+                                    if ev.kind in ("content", "tool_start", "tool_call"):
+                                        answered = True
+                                    yield "event", ev
+                            if ended or max_new - n < 1:
+                                finish = "stop" if ended else "length"
+                                break
+                            prompt = prompt + seg + extra
+                            finish = "length"
+                            continue
                         if recover_prompt is not None and not cancel.is_set() and n < max_new:
                             recovery_count += 1
                             # Only the two settings that keep the same words coming are raised (temperature to at
@@ -7343,6 +7376,8 @@ class Service:
             done["rejected_tool_calls"] = rejected
         if markup_retried is not None:
             done["tool_markup_retry"] = markup_retried
+        if con is not None:
+            done["constrained"] = con.result()           # (the fork) strata_constrained
         if declared:
             # strata_unread_tool_markup (GUI-C-1116 reads it): the reply the client got ends in tool-call markup that is
             # no call and is not one of strata_rejected_tool_calls' (a declared name's block that does not read, a cut one)
@@ -7597,6 +7632,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
                 last["strata_rejected_tool_calls"] = x["rejected_tool_calls"]     # #3796: only when a call was refused as undeclared
             if x.get("unread_tool_markup"):
                 last["strata_unread_tool_markup"] = x["unread_tool_markup"]
+            if x.get("constrained") is not None:      # (the fork) strata_constrained: the tokens replaced (serve/constrained.py)
+                last["choices"][0]["strata_constrained"] = x["constrained"]
             yield last
     if not answered_done and not cancel.is_set():
         # Every admitted request ends with a "done" event that carries its finish reason. A run that simply stopped (a 200 with one chunk and no
@@ -9015,6 +9052,7 @@ def make_handler(svc: Service):
             # put on it either.  A reply that is not streamed does hold every entry (its token, bytes and up to 20
             # alternatives) until it ends, so a long one holds a lot: streaming hands each entry out with its chunk.
             vp = value_probs.ask(req)                         # (the fork) strata_value_probs: asks the engine for logprobs too (serve/value_probs.py)
+            cs = constrained.ask(req, tools)                  # (the fork) strata_constrained: a 400 for a schema it cannot hold to
             if vp is not None and batch_slots_on(svc.engine) and max_req != 1 and not q4_logprobs.bt_takes(svc.engine):
                 raise ValueError(value_probs.NO_ENGINE)
             refuse_for_split(svc.engine, req)                 # (before the batch-slot rule below: its message would say to run without --parallel)
@@ -9050,6 +9088,8 @@ def make_handler(svc: Service):
             check_request_sampling(req)                       # ... and a sampling field of the wrong type
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
             cancel = threading.Event()
+            if cs is not None:
+                cancel._strata_constraint = constrained.Run(cs.schema, svc.tok, svc.stop_ids, req.get("seed"))
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))

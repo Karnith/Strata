@@ -204,6 +204,8 @@ def openai_collect(chunks) -> dict:
            "usage": last["usage"]}
     if value_probs is not None:
         out["choices"][0]["strata_value_probs"] = value_probs
+    if "strata_constrained" in last["choices"][0]:    # (the story-engine fork) strata_constrained: what was replaced
+        out["choices"][0]["strata_constrained"] = last["choices"][0]["strata_constrained"]
     if lps:
         out["choices"][0]["logprobs"] = {"content": lps.get("content", []), "refusal": None, **(
             {"reasoning_content": lps["reasoning_content"]} if lps.get("reasoning_content") else {})}

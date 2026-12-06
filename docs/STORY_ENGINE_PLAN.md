@@ -547,6 +547,42 @@ structured, one call a check, and lost the probabilities: their certainty line (
   reading of `BT` lines' LP is not unit-tested; it is checked on the card.
 - **Not checked yet:** on the card, and the cost: a request that asks decodes without the drafter on the single path,
   and its tokens' lines cost about 0.6 ms each on the engine's one loop.
+- **Added the same day, `allowed_top_logprobs`:** each entry also carries the alternatives the schema allows at that
+  place (an option of the enum, `true` or `false`), renormalised so they sum to 1. The check is the one
+  `strata_constrained` uses (below); the list is there when the schema is one that check holds, and left out from the
+  first place where the answer's text is not what it allows. The shape storyaiapp was sent:
+  `choices[0].strata_value_probs["moved[0].about"] = {value, token, logprob, top_logprobs: [{token, logprob, bytes}],
+  allowed_top_logprobs: [...]}`; the answer itself, when it is the enum, is keyed `$`.
+
+### Constrained answers (`strata_constrained`)
+
+Why: a structured answer the model writes outside its schema is a 502 for the client, and storyaiapp sends the turn
+again. Their runs counted them: Q4H 11 of 472 structured answers, Q4E 24.
+
+- **Built (2026-12-06), opt-in per request:** `"strata_constrained": true` on `/v1/chat/completions` with a
+  `json_schema` response_format and no tools. The server checks each token of the answer (not the thinking) against the
+  schema as it arrives. At a token the schema forbids it stops the pass, reads the model's 20 most likely tokens there
+  (a one-token pass with logprobs), takes the most likely one the schema allows (greedy; sampled: drawn among the
+  allowed at the request's temperature) and lets the model go on. With none of the 20 allowed, or after 32 slips, it
+  writes the shortest valid end itself. A text after the whole answer ends it there. Steps the model gets right are not
+  touched: the drafter, the slots and the prefix cache work as before.
+- **What it holds to:** `type` (one or a list), `properties`, `required`, `additionalProperties` (false: the listed
+  keys only), `enum`, `const`, `items`, `minItems`, `maxItems` (no comma after the last allowed item), `minimum`,
+  `maximum`, `exclusiveMinimum`, `exclusiveMaximum`; each key once; the bare JSON value (no fence), at most 64 blank
+  characters in a row. Inside a string, only the quoting and escaping. Not held to while writing (the server's check
+  after the answer still is): `pattern`, `format`, `minLength`, `maxLength`, `multipleOf`, `uniqueItems`. A schema with
+  `anyOf`, `oneOf`, `allOf`, `$ref`, `not`, `if`, `patternProperties`, `prefixItems` and the like is a 400.
+- **What the response says:** `choices[0].strata_constrained = {"replaced": N, "completed": bool}` (on the last chunk
+  when streamed). The server's log has a line per replaced token (counts only), and the trace line `fixed=N`. With
+  `strata_value_probs` too, a replaced token's entry is the probe's: its own logprob and the alternatives there. A
+  completed answer has no value probabilities (the written end has no logprobs, so the entries no longer spell it).
+- **Checked:** `terminal/serve/test_constrained.py`: the checker (objects, keys, enums, numbers and their bounds,
+  arrays, blank runs, the shortest valid end) and over HTTP with a scripted model that slips: a wrong type, an early
+  `}`, nothing allowed (completed), text after the answer, streamed, sampled, inside thinking, with value probabilities.
+  `terminal/serve/constrained.py`.
+- **Not checked yet:** on the card. What a slip costs on Qwen4 (the probe, then the next pass reads the answer so far
+  again), and whether the failed Q4E/Q4H requests come back valid (storyaiapp's `requests-<run>.jsonl`, read locally
+  only).
 
 ### Later, each only if the numbers ask for it
 

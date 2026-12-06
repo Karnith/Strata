@@ -6,6 +6,7 @@ structured answer starts, SemIf's reading inside one structured call.
 from __future__ import annotations
 
 import json
+import math
 import sys
 import unittest
 import urllib.error
@@ -78,8 +79,30 @@ class Compute(unittest.TestCase):
                 9: [{"token": " true", "logprob": -1.0}, {"token": " false", "logprob": -0.5}]}
         got = value_probs.compute(choice(tokens, alts), SCHEMA)
         self.assertEqual(set(got), {"q1", "ok"})                 # the free-text note is not a choice
+        allowed = {k: got[k].pop("allowed_top_logprobs") for k in got}
         self.assertEqual(got["q1"], {"value": "B", "token": "B", "logprob": -0.5, "top_logprobs": alts[4]})
         self.assertEqual(got["ok"], {"value": True, "token": " true", "logprob": -1.0, "top_logprobs": alts[9]})
+        self.assertEqual([a["token"] for a in allowed["q1"]], ["B", "A"])
+        self.assertAlmostEqual(sum(math.exp(a["logprob"]) for a in allowed["q1"]), 1.0)
+        self.assertAlmostEqual(allowed["q1"][0]["logprob"] - allowed["q1"][1]["logprob"], 2.4)   # (the ratio kept)
+
+    def test_the_allowed_are_those_the_schema_takes_there(self):
+        tokens = ['{"q1": ', '"', 'B', '", "ok":', ' true', ', "note": ""}']
+        alts = {2: [{"token": "B", "logprob": -0.2}, {"token": "Z", "logprob": -0.5}, {"token": "A", "logprob": -2.0},
+                    {"token": '"', "logprob": -3.0}],
+                4: [{"token": " true", "logprob": -0.1}, {"token": ' "yes', "logprob": -0.4}, {"token": " f", "logprob": -2.0},
+                    {"token": " null", "logprob": -2.5}, {"token": " ", "logprob": -3.0}]}
+        got = value_probs.compute(choice(tokens, alts), SCHEMA)
+        self.assertEqual([a["token"] for a in got["q1"]["allowed_top_logprobs"]], ["B", "A"])   # Z is no option; "" neither
+        self.assertEqual([a["token"] for a in got["ok"]["allowed_top_logprobs"]], [" true", " f", " "])
+        self.assertAlmostEqual(sum(math.exp(a["logprob"]) for a in got["ok"]["allowed_top_logprobs"]), 1.0)
+        self.assertEqual(got["ok"]["allowed_top_logprobs"][0]["bytes"], list(b" true"))
+
+    def test_no_allowed_lists_for_a_schema_the_check_does_not_hold(self):
+        schema = {"type": "object", "properties": {"q1": {"$ref": "#/$defs/q"}, "ok": {"type": "boolean"}}, "$defs": {"q": {"enum": ["A", "B"]}}}
+        got = value_probs.compute(choice(list('{"q1": "B", "ok": true}')), schema)
+        self.assertEqual(set(got), {"q1", "ok"})
+        self.assertFalse(any("allowed_top_logprobs" in v for v in got.values()))
 
     def test_a_token_that_holds_the_quote_and_the_first_letter(self):
         tokens = ['{"q1":', ' "B', '", "ok": ', 'false', ', "note": "x"}']
