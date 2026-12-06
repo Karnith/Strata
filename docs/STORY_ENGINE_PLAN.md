@@ -309,7 +309,21 @@ Answers problem 7.
   - With `STRATA_ADMIT_SHORT_FIRST` on, background requests also come last in its order.
   - A bad value is a 400 before anything is sent. The log notes each background request that waited a second or
     more for a slot.
-- **Checked:** the unit tests only. **Not yet checked on the container.**
+- **Checked on the container (2026-12-05, RTX 4090, Balanced, 3 slots, phase 6's image).** Three requests of 14,000
+  to 18,500 tokens start together, and the user's request (22,138 tokens, the longest) follows 1 s later. Its time
+  to the first token, two rounds each:
+
+  | The three others | The user's first token |
+  |---|---|
+  | not marked | 22.7 s, 15.0 s |
+  | marked `"background"` | 14.9 s, 14.5 s |
+
+  - Marked, the user's request always went right after the read already under way (about 6 s). That is the best
+    this engine allows, since it finishes a read it has started.
+  - Not marked, the order was whoever took the lock first.
+  - With the user's prompt the shortest of the four (12,374 tokens), both ways gave about 10.8 s: the server
+    already lets a shorter prompt go first there.
+- **Checked by the unit tests:**
   - Waiters for the control lines: the user's request goes before two background ones; a request without the
     field goes before a background one; a background request back from waiting for a slot still gives way.
   - The 60 s limit; a background request alone; `STRATA_ADMIT_SHORT_FIRST`; no change while nothing is marked.
@@ -336,8 +350,8 @@ sets a whole conversation aside, cells included, so its monitor rarely showed 0 
   in `engine/src/q4lite/q4_ckpt.hpp` has the rules. The cells are copied by `Q4Engine::kv_save` / `kv_restore`
   (`q4_engine.cu`) and the mixers' `save_kv` / `restore_kv` (`q4_mixers_fn.cu`).
   - **What an entry holds:** a phase 4 checkpoint (63.1 MiB) and the attention cells below its position: every KV
-    pool's pages and the indexer's pooled rows. That is about 5.6 MiB per 256 tokens on Balanced at fp16 (about 21 KiB
-    a token, computed from the shapes, not measured): about 480 MiB for a 22,000-token story.
+    pool's pages and the indexer's pooled rows. With the container's `--kv int8` that is 2.9 MiB per 256 tokens (the
+    engine's own count at start), about 250 MiB for a 22,000-token story; 5.6 MiB per 256 tokens with fp16 KV.
   - **Shared cells:** the cells are kept in blocks of 256 tokens. A block's key is a hash of every token up to its end,
     and entries share blocks. Prompts that start alike (the story's brief, about 2,400 tokens) keep those cells once.
   - **Found by the tokens:** an entry is used when its tokens are exactly the start of the new prompt, never by the hash
@@ -362,12 +376,33 @@ sets a whole conversation aside, cells included, so its monitor rarely showed 0 
   - a save that fails half way gives back what it took.
 
   Build: `g++ -std=c++17 -I. -I../ling32 -I../../include -I<cuda>/include q4_pcache_test.cpp` (in the build image).
-  The engine builds for CUDA (sm_89). **Not yet checked on the card.**
+  The engine builds for CUDA (sm_89).
+- **Checked on the card (2026-12-05, RTX 4090, Balanced, 3 slots, int8 KV, from WSL).** storyaiapp's three sample
+  requests (its `data/qwen4/requests`: mind, notes, mind; they share the brief and the opening, about 2,300 tokens),
+  streamed as storyaiapp sends them but cut to 200 tokens. Between them, an unrelated call in the same session, as
+  the replay interleaves its calls. Then greedy reads of the brief with a question. Each setup started fresh.
+
+  | Request | Phase 4 (3 a slot): cached, time | Prefix cache (8 GB): cached, time |
+  |---|---|---|
+  | sample 1 (3,648 tokens) | 0, 3.27 s | 0, 2.80 s |
+  | sample 2, after an unrelated call | 0, 2.07 s | 2,304, 1.38 s |
+  | sample 3, after an unrelated call | 0, 2.49 s | 2,304, 1.64 s |
+  | the unrelated call again (1,257 tokens) | 0, 0.39 s | 1,024, 0.13 s |
+  | brief + question Q1 (2,293 tokens), cold | 0, 1.25 s | 0, 1.19 s |
+  | brief + question Q2, another session (another slot) | 0, 1.24 s | 2,048, 0.70 s |
+  | Q1 again, after an unrelated call in its slot | 0, 1.14 s | 2,048, 0.64 s |
+
+  - Q1 again gave the same answer as Q1 cold, token for token, in both setups.
+  - The engine's log shows entries restored into other slots (`slot 1: resumed from the cache entry at 2048 (14 tokens
+    shared with the slot, 2048 copied)`). Seven entries took 534 MiB.
+  - Sample 3 resumed at 2,304, not after the third message it shares with sample 2: a save is made at a chunk end, up
+    to 255 tokens before the mark.
+- **Found on the way:** on Qwen4 the effort sentence comes first in the prompt (problem 2). A call with another
+  `reasoning_effort` shares only the first 9 to 16 tokens, even with the same brief. That is the replay's "9 to 17
+  tokens shared". The cache cannot help there: it would take the same effort, or the effort sentence moved.
 - **Not checked:** HIP (as in phase 4); `--parallel 1`; how the copies weigh on the other slots' decode (each copy
   waits for the GPU, as a checkpoint does).
-- **Measured next:** storyaiapp's three sample requests (its `data/qwen4/requests`: mind, notes, mind, sharing the
-  brief and the opening), with the cache on and off. Then the replay: cached tokens per call and the time per turn,
-  against phase 4 and Flash-Next's run C.
+- **Measured next:** the replay: cached tokens per call and the time per turn, against phase 4 and Flash-Next's run C.
 
 ### Later, each only if the numbers ask for it
 
