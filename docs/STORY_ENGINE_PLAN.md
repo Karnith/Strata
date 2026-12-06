@@ -522,6 +522,33 @@ whether the dropped entries would have been used again, and the engine said noth
 - **To measure:** storyaiapp's Q4J (the image with the counts, cache 8 GB, as for Q4H otherwise), then Q4K (16 GB,
   nothing else changed): `STRATA_Q4_PREFIX_CACHE_MIB=16384 docker-compose -f docker-compose.qwen4.yml up -d`. The
   Podman VM has 50 GiB, 23 GiB of it free while serving with 8 GB (2026-12-06).
+- **Measured (2026-12-06):** storyaiapp's 10-turn replay on image p15 with three slots, run twice, once at each size.
+  The counts come from the engine's per-minute lines. The last 47 s of Q4K come from its per-event lines, because no
+  later event printed that minute. Requests and tokens come from the server's trace lines. Turn times are storyaiapp's.
+
+  | | Q4J, 8 GB | Q4K, 16 GB |
+  |---|---|---|
+  | Run (PST) | 15:05:27 to 15:23:33 | 15:36:54 to 15:52:25 |
+  | Requests | 462 | 408 |
+  | Lookups, resumed | 484, 205 | 428, 185 |
+  | Lost to a drop | 27 (36,608 tokens read again) | 3 (1,280 tokens) |
+  | Saved, dropped | 599, 532 (42,763 MiB) | 525, 327 (26,608 MiB) |
+  | Refused | 0 | 0 |
+  | Cache full | from minute 2 (94 to 99 entries) | from minute 6 (195 to 200 entries) |
+  | Prompt tokens reused | 50.9% | 52.4% |
+  | Median turn | 93 s | 84 s |
+
+  - What the drops cost Q4J: one story prompt of 25,601 tokens was read from the start. Its first token took 7.6 s;
+    the story prompts around it resumed at about 20,000 tokens and took 1.8 to 2.0 s. A dropped entry would have
+    started it at 20,480. The other 26 lookups lost to a drop were checks, 256 to 2,560 tokens each, 16,128 in all.
+  - The runs differ by more than the cache: Q4K sent 408 requests to Q4J's 462 (338 checks with effort none to 382).
+    It read 992,773 prompt tokens to Q4J's 1,138,797. Drops explain 35,328 of those 146,024 tokens. So most of the 9 s
+    off the median turn is the run's own variation, not the cache.
+  - Read from the start, or almost, in both runs at either size: besides the run's first prompt, three story prompts a
+    run of 19,675 to 22,930 tokens (0 to 4,864 reused, 6.1 to 7.2 s to the first token). No saved entry started them
+    further, so a bigger cache does not help them.
+  - Memory: with 16 GB full, the VM had 6.8 GiB available and its swap unused (2026-12-06, after Q4K). A bigger cache
+    does not fit beside the model.
 
 ### Value probabilities in a structured answer (`strata_value_probs`)
 
