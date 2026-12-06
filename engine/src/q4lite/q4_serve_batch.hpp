@@ -440,7 +440,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             if (s.stop_req) { end_slot(k, "cancel"); continue; }
             rows.push_back(k);
             ids.push_back(s.pending);
-            need_lg = need_lg || s.q.temperature > 0.0f || s.q.has_penalty();
+            need_lg = need_lg || s.q.temperature > 0.0f || s.q.has_penalty() || s.q.lp.on();   // (Q4-LP: a slot that asked writes each token's LP from the logits on the host)
         }
         if (rows.empty()) continue;
         const int B = static_cast<int>(rows.size());
@@ -452,15 +452,22 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             Sl& s = sl[k];
             s.fed = E.slot_pos(k);
             int next = am[r];
-            if (need_lg && (s.q.temperature > 0.0f || s.q.has_penalty())) {
+            std::string lpl;   // Q4-LP: the token's LP line, on its BT line (a greedy row keeps the device's argmax)
+            if (need_lg && (s.q.temperature > 0.0f || s.q.has_penalty() || s.q.lp.on())) {
                 float* row = lgall.data() + static_cast<size_t>(r) * V;
                 if (!finite_row(row, V)) { end_slot(k, "nonfinite"); continue; }
-                apply_penalties(row, V, s.q, s.tok, cnt);
-                next = pick(row, V, s.q, s.rng);
+                const float* lpr = row;
+                if (s.q.lp.on() && s.q.has_penalty()) { lp_keep.assign(row, row + V); lpr = lp_keep.data(); }   // (before the penalties change the row)
+                if (s.q.temperature > 0.0f || s.q.has_penalty()) {
+                    apply_penalties(row, V, s.q, s.tok, cnt);
+                    next = pick(row, V, s.q, s.rng);
+                }
+                if (s.q.lp.on()) lpl = lp_line_fast(lpr, V, next, s.q.lp);
             }
             s.tok.push_back(next);
             ++s.made;
-            proto("BT %d %d", k, next);
+            if (lpl.empty()) proto("BT %d %d", k, next);
+            else proto("BT %d %d %s", k, next, lpl.c_str());
             if (is_eos(next)) end_slot(k, "stop");
             else if (s.made >= s.limit) end_slot(k, "length");
             else s.pending = next;

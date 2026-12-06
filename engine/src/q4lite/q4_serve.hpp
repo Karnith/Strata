@@ -315,7 +315,7 @@ inline const float* lp_row(const GenReq& q, const std::vector<float>& lg, std::v
 // "T <id>", and when the request asked, its LP line in the same flush (the server reads the line right after the token).  Without logprobs: proto("T %d") as before.
 inline void proto_token(int t, const GenReq& q, const float* row, int V) {
     if (!q.lp.on()) { proto("T %d", t); return; }
-    const std::string l = "T " + std::to_string(t) + "\n" + lp_line(row, V, t, q.lp) + "\n";
+    const std::string l = "T " + std::to_string(t) + "\n" + lp_line_fast(row, V, t, q.lp) + "\n";   // (the same numbers to 6 decimals as lp_line: q4_lp_test.cpp)
     FILE* o = g_out ? g_out : stdout;
     fputs(l.c_str(), o);
     fflush(o);

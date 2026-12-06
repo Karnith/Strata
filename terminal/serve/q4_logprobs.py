@@ -23,6 +23,12 @@ def engine_takes(engine) -> bool:
     return str((getattr(engine, "info", None) or {}).get("logprobs", "")) == "1"
 
 
+def bt_takes(engine) -> bool:
+    """(Value probabilities) the engine also writes a slot's later tokens' logprobs, on their BT lines (INFO bt_logprobs=1):
+    a request served in a batch slot gets them past its first token, so the server's max_tokens 1 rule does not apply."""
+    return engine_takes(engine) and str((getattr(engine, "info", None) or {}).get("bt_logprobs", "")) == "1"
+
+
 def keys(sampling: dict) -> str:
     """The GEN keys of a request for such an engine ("" when it asks for no logprobs): the Strata engine's two."""
     k = top_logprobs(sampling)

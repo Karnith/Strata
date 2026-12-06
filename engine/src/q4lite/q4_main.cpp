@@ -676,7 +676,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata-q4-lite: decode steps: %d per prompt chunk while a background prompt is read beside a streamed answer\n", k);
             }
         }
-        sc.extra_info += " logprobs=1";   // Q4-LP (story-engine fork, q4_lp.hpp): the server sends logprobs= / allowed= only to an engine whose INFO says so
+        sc.extra_info += " logprobs=1 bt_logprobs=1";   // Q4-LP (story-engine fork, q4_lp.hpp): the server sends logprobs= / allowed= only to an engine whose INFO says so; bt_logprobs: a slot's BT lines carry them too
         if (vision_on && eng.mm_enabled()) sc.vision = &vision;
         // After an "ERR ..." line the serve loop returns 1, but the reader thread of LineInput is still blocked in getline(std::cin) on the Control's open pipe and holds the stdin lock; the libc exit() that
         // follows a return from main takes that lock and never returns (glibc: the process sits in futex_wait for ever, GPU idle, no exit code).  Leave at once instead; the OS frees the card.

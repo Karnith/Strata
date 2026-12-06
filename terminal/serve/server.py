@@ -350,6 +350,7 @@ from serve import q4_logprobs  # noqa: E402   (the story-engine fork: logprobs o
 from serve import slot_priority  # noqa: E402   (the story-engine fork: strata_priority)
 from serve import q4_metrics  # noqa: E402   (the story-engine fork: Qwen4's experts in VRAM for the monitors)
 from serve import error_text  # noqa: E402   (the story-engine fork: strata_error_text)
+from serve import value_probs  # noqa: E402   (the story-engine fork: strata_value_probs)
 from serve import slot_trace  # noqa: E402   (the story-engine fork: STRATA_SLOT_TRACE)
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
@@ -2345,8 +2346,8 @@ class StrataEngine:
                                    q4s=getattr(self, "q4s_engine", False),
                                    q4_ckpt=slot_ckpt.engine_takes(self), q4_lp=q4_logprobs.engine_takes(self),
                                    q4_bg=slot_priority.engine_takes_bg(self))   # (the hold's key goes on per leg: leg_keys below)
-        # logprobs: only an admission's token can have an LP line here (the slot's "BT" lines carry none), so the
-        # server refuses these requests unless max_tokens is 1.  The lines go to the request itself, through its
+        # logprobs: only an admission's token can have an LP line here (the slot's "BT" lines carry none, except on the
+        # fork's strata-q4-lite: INFO bt_logprobs=1, read below), so the server refuses these requests unless max_tokens is 1.  The lines go to the request itself, through its
         # cancel Event: several requests read control lines at once, and the engine's lp_lines is one attribute.
         want_lp = top_logprobs(sampling or {}) is not None
         if want_lp:
@@ -2706,7 +2707,10 @@ class StrataEngine:
                         phase = "none"
                         raise self._engine_died()
                     if line.startswith("BT "):
-                        t = int(line.split()[2])
+                        f = line.split(maxsplit=3)
+                        t = int(f[2])
+                        if want_lp and len(f) > 3 and f[3].startswith("LP "):   # (the fork) INFO bt_logprobs=1: the token's LP line rides on its BT line
+                            cancel._strata_lp_lines.append((t, f[3]))
                         out.append(t)
                         live["generated"] = len(out)
                         if live["first_token"] is None:
@@ -6540,6 +6544,7 @@ class Service:
         slot_sessions.check_request(req)                # (the fork) a bad strata_session is a 400 too
         slot_priority.check_request(req)                # (the fork) ... and a bad strata_priority
         error_text.check_request(req)                   # (the fork) ... and a bad strata_error_text
+        value_probs.check_request(req)                  # (the fork) ... and a bad strata_value_probs
         lp = req.get("loop_passes")
         if lp is None:
             return
@@ -7606,21 +7611,26 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
         raise lost
 
 
-def structured_chunks(chunks, validator):
+def structured_chunks(chunks, validator, vp=None):
     """Buffer structured streams so a client never receives unvalidated content.  A turn that calls a tool is not the
     final answer: from its first call on, what was held goes out as it is and the rest streams unchecked, as
-    /v1/responses does."""
+    /v1/responses does.  `vp` (the fork's strata_value_probs, serve/value_probs.py): the answer's value probabilities go
+    on its content piece, and its logprobs go out only when the request asked for them itself."""
+    def own(chunk):
+        if vp is None or not vp.strip or not chunk or not (chunk.get("choices") or [{}])[0].get("logprobs"):
+            return chunk
+        return {**chunk, "choices": [{k: v for k, v in chunk["choices"][0].items() if k != "logprobs"}]}
     buffered = []
     heartbeat = time.monotonic()
     try:
         for chunk in chunks:
             if buffered is None:
-                yield chunk
+                yield own(chunk)
                 continue
             progress = chunk is not None and "prompt_progress" in chunk
             if chunk is not None and not progress and (chunk.get("choices") or [{}])[0].get("delta", {}).get("tool_calls"):
-                yield from buffered
-                yield chunk
+                yield from map(own, buffered)
+                yield own(chunk)
                 buffered = None
                 continue
             if chunk is not None and not progress:
@@ -7640,6 +7650,9 @@ def structured_chunks(chunks, validator):
         # logprobs: the entries spell what the model wrote, which this function replaces with the
         # canonical JSON.  `_structured_logprobs` gives back the form the tokens spell, or None.
         content, logprobs = _structured_logprobs(choice, content)
+        probs = value_probs.compute(choice, vp.schema) if vp is not None else None
+        if vp is not None and vp.strip:
+            logprobs = None
         yield buffered[0]
         delta = {"content": content}
         if choice["message"].get("reasoning_content"):
@@ -7647,6 +7660,8 @@ def structured_chunks(chunks, validator):
         piece = {"index": 0, "delta": delta, "finish_reason": None}
         if logprobs:
             piece["logprobs"] = logprobs
+        if probs is not None:
+            piece["strata_value_probs"] = probs
         yield {**buffered[0], "choices": [piece]}
         end = buffered[-1]
         if end["choices"][0].get("logprobs"):
@@ -8999,8 +9014,11 @@ def make_handler(svc: Service):
             # max_tokens (by the rest of the context when it is not sent), which is the only bound OpenAI and vLLM
             # put on it either.  A reply that is not streamed does hold every entry (its token, bytes and up to 20
             # alternatives) until it ends, so a long one holds a lot: streaming hands each entry out with its chunk.
+            vp = value_probs.ask(req)                         # (the fork) strata_value_probs: asks the engine for logprobs too (serve/value_probs.py)
+            if vp is not None and batch_slots_on(svc.engine) and max_req != 1 and not q4_logprobs.bt_takes(svc.engine):
+                raise ValueError(value_probs.NO_ENGINE)
             refuse_for_split(svc.engine, req)                 # (before the batch-slot rule below: its message would say to run without --parallel)
-            if top_logprobs(req) is not None and batch_slots_on(svc.engine) and max_req != 1:
+            if top_logprobs(req) is not None and batch_slots_on(svc.engine) and max_req != 1 and not q4_logprobs.bt_takes(svc.engine):
                 # --parallel/--batch: a slot's "BT <slot> <id>" lines carry no LP line, and the batched loop never
                 # calls emit_lp_line (src/program/generate.cpp); an admission -- a max_tokens 1 request -- is read
                 # as GEN 1, which does write them.  Past that one token a reply would hold entries for a prefix
@@ -9039,7 +9057,7 @@ def make_handler(svc: Service):
                                {t["name"] for t in extra}) if use_mcp else None
             chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
             if validator is not None:
-                chunks = structured_chunks(chunks, validator)
+                chunks = structured_chunks(chunks, validator, vp)
             chunks = self._capture(chunks, "openai")
             if not req.get("stream"):
                 return self._json(200, openai_collect(chunks))

@@ -11,3 +11,5 @@
 !terminal/serve/slot_trace.py
 !terminal/serve/q4_metrics.py
 !terminal/serve/error_text.py
+!terminal/serve/value_probs.py
+!terminal/serve/server_parts/openai_api.py

@@ -523,6 +523,31 @@ whether the dropped entries would have been used again, and the engine said noth
   nothing else changed): `STRATA_Q4_PREFIX_CACHE_MIB=16384 docker-compose -f docker-compose.qwen4.yml up -d`. The
   Podman VM has 50 GiB, 23 GiB of it free while serving with 8 GB (2026-12-06).
 
+### Value probabilities in a structured answer (`strata_value_probs`)
+
+Why: storyaiapp's checks follow SemIf (TheoLeeCJ/SemIf-OpenJev): a state, a question and typed options in, a probability
+for each option out. On Flash-Next they ask one lettered token a question and read each option's probability from
+`top_logprobs`. On Qwen4 that is one request a question (Q4D: 2,638 requests, slower turns), so its checks went
+structured, one call a check, and lost the probabilities: their certainty line (0.8) never applies there.
+
+- **Built (2026-12-06), opt-in per request:** `"strata_value_probs": true` on `/v1/chat/completions` with a
+  `json_schema` response_format. The choice gets `strata_value_probs`: for each value the schema makes an enum, a const
+  or a boolean, the entry of the token where the value's first character is (a string's, after its quote): the
+  token, its logprob and its `top_logprobs` (the request's own, else 10), keyed by path (`q1`, `slips[0].kind`). The
+  client maps the tokens to its options. The response's own `logprobs` stays out unless the request asked for it.
+  `terminal/serve/value_probs.py`.
+- **Engine:** a batch slot that asks for logprobs writes them on each token's `BT` line (`BT <slot> <id> LP ...`;
+  INFO `bt_logprobs=1`). Upstream wrote them only for a slot's first token, and the server refused longer replies
+  with logprobs in batch slots; with `bt_logprobs=1` it no longer does. The single request already wrote them for every
+  token (decoding one at a time, without the MTP drafter). Both now write the line with `lp_line_fast`: the same
+  numbers to 6 decimals as `lp_line`, 0.59 ms a line against 0.97 (`engine/src/q4lite/q4_lp_test.cpp`, -O3, 248,320
+  ids, i9-13900KF).
+- **Checked:** `terminal/serve/test_value_probs.py` (the field, the request it makes, the token at each value's start:
+  split and merged tokens, fenced JSON, `$ref`, `anyOf`, `const`, arrays; over HTTP, streamed and not). The server's
+  reading of `BT` lines' LP is not unit-tested; it is checked on the card.
+- **Not checked yet:** on the card, and the cost: a request that asks decodes without the drafter on the single path,
+  and its tokens' lines cost about 0.6 ms each on the engine's one loop.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.

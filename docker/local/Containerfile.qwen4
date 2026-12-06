@@ -22,17 +22,18 @@ RUN P=/opt/strata/terminal/python/bin/python3 \
  && $P -c "import importlib.metadata as m, jsonschema, referencing, rpds; print('jsonschema', m.version('jsonschema'))"
 
 # The fork's server (phase 1a: STRATA_SLOT_TRACE; 1b: strata_session; 3: logprobs on Qwen4; 4: slot checkpoints on
-# Qwen4; 5: strata_priority; Qwen4's experts in VRAM on the monitors; strata_error_text). Line endings as the image's
-# own (a Windows checkout has CRLF), and an import of the server so a broken file fails the build, not the container's
-# start.
+# Qwen4; 5: strata_priority; Qwen4's experts in VRAM on the monitors; strata_error_text; strata_value_probs, which also
+# changes server_parts/openai_api.py: the published 0.2.28's but for it). Line endings as the image's own (a Windows
+# checkout has CRLF), and an import of the server so a broken file fails the build, not the container's start.
 COPY terminal/serve/server.py terminal/serve/slot_sessions.py terminal/serve/slot_ckpt.py terminal/serve/q4_logprobs.py \
      terminal/serve/slot_priority.py terminal/serve/slot_trace.py terminal/serve/q4_metrics.py \
-     terminal/serve/error_text.py /opt/strata/terminal/serve/
+     terminal/serve/error_text.py terminal/serve/value_probs.py /opt/strata/terminal/serve/
+COPY terminal/serve/server_parts/openai_api.py /opt/strata/terminal/serve/server_parts/
 RUN cd /opt/strata/terminal/serve \
- && sed -i 's/\r$//' server.py slot_sessions.py slot_ckpt.py q4_logprobs.py slot_priority.py slot_trace.py q4_metrics.py error_text.py \
- && chmod 644 server.py slot_sessions.py slot_ckpt.py q4_logprobs.py slot_priority.py slot_trace.py q4_metrics.py error_text.py \
+ && sed -i 's/\r$//' server.py slot_sessions.py slot_ckpt.py q4_logprobs.py slot_priority.py slot_trace.py q4_metrics.py error_text.py value_probs.py server_parts/openai_api.py \
+ && chmod 644 server.py slot_sessions.py slot_ckpt.py q4_logprobs.py slot_priority.py slot_trace.py q4_metrics.py error_text.py value_probs.py server_parts/openai_api.py \
  && cd /opt/strata/terminal \
- && python/bin/python3 -c "import serve.slot_sessions, serve.slot_ckpt, serve.q4_logprobs, serve.slot_priority, serve.slot_trace, serve.q4_metrics, serve.error_text, serve.server; print('fork server ok')"
+ && python/bin/python3 -c "import serve.slot_sessions, serve.slot_ckpt, serve.q4_logprobs, serve.slot_priority, serve.slot_trace, serve.q4_metrics, serve.error_text, serve.value_probs, serve.server; print('fork server ok')"
 
 # The fork's Qwen4 engine (phase 2): docker/local/build-q4lite.sh builds strata-q4-lite into build-q4lite-fork/ first.
 # It is installed as a local package beside the published one and chosen by the shape's pin

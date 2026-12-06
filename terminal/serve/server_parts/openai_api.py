@@ -46,6 +46,7 @@ class LogprobEntries:
 
     On `--parallel`: only a `max_tokens` 1 request gets entries (an admission, decoded through the single-token path
     that writes an LP line); the slot's `BT` lines carry none, so a longer reply is refused (400) before it starts.
+    (The story-engine fork's Qwen4 engine, INFO bt_logprobs=1, writes them on its BT lines: every token gets one.)
     """
 
     def __init__(self, svc, allowed=(), owner=None):
@@ -163,9 +164,12 @@ def _is_json(text: str) -> bool:
 def openai_collect(chunks) -> dict:
     content, reasoning, by_index, last, mcp = [], [], {}, None, []
     lps = {}                                       # "content" / "reasoning_content" -> logprob entries
+    value_probs = None                             # (the story-engine fork) strata_value_probs, on the structured answer's piece
     for c in chunks:
         if c is None:                              # a heartbeat
             continue
+        if "strata_value_probs" in c["choices"][0]:
+            value_probs = c["choices"][0]["strata_value_probs"]
         if c.get("strata_mcp"):
             mcp.append(c["strata_mcp"])
         for k, v in (c["choices"][0].get("logprobs") or {}).items():
@@ -198,6 +202,8 @@ def openai_collect(chunks) -> dict:
     out = {"id": last["id"], "object": "chat.completion", "created": last["created"], "model": last["model"],
            "choices": [{"index": 0, "message": msg, "finish_reason": last["choices"][0]["finish_reason"]}],
            "usage": last["usage"]}
+    if value_probs is not None:
+        out["choices"][0]["strata_value_probs"] = value_probs
     if lps:
         out["choices"][0]["logprobs"] = {"content": lps.get("content", []), "refusal": None, **(
             {"reasoning_content": lps["reasoning_content"]} if lps.get("reasoning_content") else {})}
