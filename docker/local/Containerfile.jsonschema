@@ -5,7 +5,21 @@
 #   podman build -t strata:latest -f docker/local/Containerfile.jsonschema docker/local
 #
 # Building does not touch a running container; the container uses the new image only after it is recreated.
+#
+# The Terminal's bundled Python has no pip: upstream removes it from every bundle (drop_pip in
+# tools/packaging/package_terminal.py, #5303). So pip runs in a throwaway stage of the same Python version, and only
+# the installed packages are copied into the bundle's site-packages. PYTHON_IMAGE must match the bundled Python's
+# minor version (3.12.15 in the 0.2.28 images): rpds-py, which jsonschema needs, is compiled for one version, and
+# the import check at the end fails the build on a mismatch.
 ARG BASE=strata:latest
+ARG PYTHON_IMAGE=python:3.12-slim
+
+FROM ${PYTHON_IMAGE} AS jsonschema-deps
+RUN pip install --no-cache-dir --only-binary=:all: --target /deps "jsonschema>=4.23,<5" && rm -rf /deps/bin
+
 FROM ${BASE}
-RUN /opt/strata/terminal/python/bin/python3 -m pip install --no-cache-dir --only-binary=:all: --no-warn-script-location "jsonschema>=4.23,<5" \
- && /opt/strata/terminal/python/bin/python3 -c "import importlib.metadata as m, jsonschema, referencing; print('jsonschema', m.version('jsonschema'))"
+COPY --from=jsonschema-deps /deps /tmp/jsonschema-deps
+RUN P=/opt/strata/terminal/python/bin/python3 \
+ && S=$($P -c "import sysconfig; print(sysconfig.get_paths()['purelib'])") \
+ && cp -a /tmp/jsonschema-deps/. "$S"/ && rm -rf /tmp/jsonschema-deps \
+ && $P -c "import importlib.metadata as m, jsonschema, referencing, rpds; print('jsonschema', m.version('jsonschema'))"

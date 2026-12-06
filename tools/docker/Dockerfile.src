@@ -27,6 +27,13 @@
 
 ARG CUDA_IMAGE=nvidia/cuda:13.0.0-devel-ubuntu24.04
 ARG RUNTIME_BASE=ubuntu:24.04
+# LOCAL ADDITION (not upstream): the stage that installs jsonschema with pip (see "jsonschema" in stage 3)
+ARG PYTHON_IMAGE=python:3.12-slim
+
+# ---- LOCAL ADDITION (not upstream): jsonschema for the Terminal's bundled Python, which has no pip (drop_pip in
+# tools/packaging/package_terminal.py, #5303). Installed here with the same Python minor version; stage 3 copies it in.
+FROM ${PYTHON_IMAGE} AS jsonschema-deps
+RUN pip install --no-cache-dir --only-binary=:all: --target /deps "jsonschema>=4.23,<5" && rm -rf /deps/bin
 
 # ---- 1. compile the engine and make its component package
 FROM ${CUDA_IMAGE} AS engine-build
@@ -147,10 +154,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certifi
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 COPY --from=terminal /opt/strata/terminal /opt/strata/terminal
 # LOCAL ADDITION (not upstream): jsonschema for the Terminal's bundled Python, so response_format json_schema answers are
-# checked against their schema (terminal/serve/structured.py); without it only "one JSON object" is checked. Added after the
-# locked bundle, so the package locks are untouched. Same step for an existing image: docker/local/Containerfile.jsonschema
-RUN /opt/strata/terminal/python/bin/python3 -m pip install --no-cache-dir --only-binary=:all: --no-warn-script-location "jsonschema>=4.23,<5" \
- && /opt/strata/terminal/python/bin/python3 -c "import importlib.metadata as m, jsonschema, referencing; print('jsonschema', m.version('jsonschema'))"
+# checked against their schema (terminal/serve/structured.py); without it only "one JSON object" is checked. Copied in
+# after the locked bundle (from the jsonschema-deps stage), so the package locks are untouched; the import check fails the
+# build if PYTHON_IMAGE's version does not match. Same step for an existing image: docker/local/Containerfile.jsonschema
+COPY --from=jsonschema-deps /deps /tmp/jsonschema-deps
+RUN P=/opt/strata/terminal/python/bin/python3 \
+ && S=$($P -c "import sysconfig; print(sysconfig.get_paths()['purelib'])") \
+ && cp -a /tmp/jsonschema-deps/. "$S"/ && rm -rf /tmp/jsonschema-deps \
+ && $P -c "import importlib.metadata as m, jsonschema, referencing, rpds; print('jsonschema', m.version('jsonschema'))"
 COPY --from=engine-build /engine/ /opt/strata/components/engine/
 COPY --from=engine-build /shapes/ /opt/strata/components/shapes/
 COPY tools/docker/entrypoint.sh tools/docker/healthcheck.sh /opt/strata/
