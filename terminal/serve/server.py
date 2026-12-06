@@ -348,6 +348,7 @@ from serve import slot_sessions  # noqa: E402   (the story-engine fork: strata_s
 from serve import slot_ckpt  # noqa: E402   (the story-engine fork: slot checkpoints on Qwen4)
 from serve import q4_logprobs  # noqa: E402   (the story-engine fork: logprobs on Qwen4)
 from serve import slot_priority  # noqa: E402   (the story-engine fork: strata_priority)
+from serve import q4_metrics  # noqa: E402   (the story-engine fork: Qwen4's experts in VRAM for the monitors)
 from serve import slot_trace  # noqa: E402   (the story-engine fork: STRATA_SLOT_TRACE)
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
@@ -5913,6 +5914,8 @@ class Service:
                   # KV cache is gone and the Context gauge must not show it as cached
                   "gen": getattr(self.engine, "gen", None),
                   **dict(getattr(self.engine, "info", {}) or {})}
+        if getattr(self.engine, "q4s_engine", False) is True:        # (the fork) Qwen4's experts in VRAM under the names the monitors read (serve/q4_metrics.py)
+            engine.update(q4_metrics.expert_view(engine))
         if getattr(self.engine, "ling32_engine", False) is True:     # Ling-3.2-Air: the memory tier, experts per tier, the lookahead hit rate, tok/s (serve/ling32_kind.py)
             engine["ling32"] = ling32_kind.stats_view(getattr(self.engine, "info", None), getattr(self.engine, "last", None), getattr(self.engine, "stat", None), self.totals, args=(getattr(self.engine, "spawn", None) or (None, []))[1])
         if getattr(self.vision, "cpu_note", None):         # the card had no room for the picture reader: the Terminal says so in its summary
