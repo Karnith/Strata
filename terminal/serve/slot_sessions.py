@@ -1,0 +1,114 @@
+"""serve/slot_sessions.py - strata_session: the requests of one session keep to one batch slot (--parallel N).
+
+The story-engine fork (docs/STORY_ENGINE_PLAN.md, phase 1b).  A client names a session in a request:
+
+    "strata_session": "<name>"      on /v1/chat/completions, /v1/responses and /v1/messages
+
+and the requests of that session go to the slot it was given, so what they share stays in that slot's cache.  It is a
+hint, never state: the answer is the same in any slot; only the cache is kept or lost.
+
+    - A session's slot is free: its request takes it.
+    - Its slot is busy (the session's earlier request still runs): the request waits up to WAIT_S seconds for it
+      (STRATA_SESSION_WAIT_S, default 5), then takes another slot as below, and the session moves there.
+    - A request of a session without a slot, or of no session: a free slot no live session holds, chosen as the server
+      always chose (the longest held start of its prompt, an empty slot, the one used longest ago).  Only when every
+      free slot is held does it take the one whose session was used longest ago; that session loses it.
+    - A session is live while its slot is busy or was used within IDLE_S seconds (STRATA_SESSION_IDLE_S, default 900).
+    - Until a request names a session, nothing here runs: the slot choice is the server's own, unchanged.
+
+Engines whose single request runs in slot 0 (Qwen4's strata-q4-lite: GEN is slot 0's conversation, with the MTP
+drafter): a request that is alone goes the solo way only when slot 0 is the slot it would get, so a session living in
+another slot is read there and slot 0's conversation stays for its own session.  The server then also records what a
+solo request leaves in slot 0, as it does for Inkling (without it, slot 0's record would be stale after every solo
+request on these engines).
+
+Not covered: Inkling-2-Mini's own solo route (_inkling_route) does not look at sessions yet.
+"""
+from __future__ import annotations
+
+import os
+import re
+import time
+
+WAIT_S = float(os.environ.get("STRATA_SESSION_WAIT_S", "5") or 0)
+IDLE_S = float(os.environ.get("STRATA_SESSION_IDLE_S", "900") or 900)
+FIELD = "strata_session"
+_NAME = re.compile(r"[!-~]{1,128}")      # visible ASCII, no spaces: it is written in the log and in /slots
+
+
+def check_request(req) -> None:
+    """A bad strata_session is a 400 before anything is sent (the message starts with the field's name)."""
+    if not isinstance(req, dict) or req.get(FIELD) is None:
+        return
+    name = req[FIELD]
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        raise ValueError(f"{FIELD}: a name of 1 to 128 visible ASCII characters without spaces")
+
+
+def session_of(sampling) -> str | None:
+    """The request's session (the request dict is the sampling dict), or None."""
+    name = sampling.get(FIELD) if isinstance(sampling, dict) else None
+    return name if isinstance(name, str) and _NAME.fullmatch(name) else None
+
+
+class Sessions:
+    """Which session holds each slot of one engine process (made again when the engine restarts, with its slot tables).
+    Read and written under the engine's slot_cv."""
+
+    def __init__(self, slots: int):
+        self.owner: list[str | None] = [None] * slots
+        self.on = False                  # a request has named a session since this engine started
+
+    def live(self, engine, b: int, now: float) -> str | None:
+        """Slot b's session while it lasts: its slot is busy, or was used within IDLE_S."""
+        name = self.owner[b]
+        if name is None:
+            return None
+        return name if engine.slot_busy[b] or now - engine.slot_used[b] <= IDLE_S else None
+
+    def slot_of(self, engine, session: str, now: float) -> int | None:
+        for b, name in enumerate(self.owner):
+            if name == session and self.live(engine, b, now) == session:
+                return b
+        return None
+
+    def allowed(self, engine, free: list[int], session: str | None, until: float | None) -> list[int]:
+        """Of the free slots, the ones this request may take; [] = wait for the session's own slot (until `until`)."""
+        now = time.time()
+        if session is not None:
+            mine = self.slot_of(engine, session, now)
+            if mine is not None:
+                if mine in free:
+                    return [mine]
+                if until is not None and time.monotonic() < until:
+                    return []
+        open_ = [b for b in free if self.live(engine, b, now) in (None, session)]
+        if open_:
+            return open_
+        return [min(free, key=lambda b: engine.slot_used[b])]     # every free slot is held: the least recently used session's
+
+    def claim(self, slot: int, session: str | None) -> tuple[int | None, bool]:
+        """The request of `session` (None: of none) takes `slot`.  Returns (the session's slot before, whether that changed)."""
+        before = None
+        if session is not None:
+            for b, name in enumerate(self.owner):
+                if name == session:
+                    before = b
+                    if b != slot:
+                        self.owner[b] = None
+        moved = session is not None and before != slot
+        self.owner[slot] = session
+        return before, moved
+
+
+def table(engine) -> Sessions:
+    """The engine's session table (made on first use, e.g. by an engine built without __init__ in a test)."""
+    t = engine.__dict__.get("slot_sessions")
+    if t is None or len(t.owner) != engine.batch:
+        t = engine.slot_sessions = Sessions(engine.batch)
+    return t
+
+
+def on(engine) -> bool:
+    t = engine.__dict__.get("slot_sessions")
+    return bool(t is not None and t.on)

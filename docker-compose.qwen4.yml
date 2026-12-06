@@ -16,14 +16,16 @@
 #   - its own container name and port (8090; strata_latest is 8089).
 #
 # Image: Strata's published 0.2.28 CUDA 13 image. It carries the signed Qwen4 engine (component strata-q4-lite),
-# which tools/docker/Dockerfile.src does not build. docker/local/Containerfile.jsonschema adds jsonschema on top.
+# which tools/docker/Dockerfile.src does not build. docker/local/Containerfile.qwen4 adds jsonschema and the fork's
+# changed server files (docs/STORY_ENGINE_PLAN.md) on top, built from the repository root. The image without the fork's
+# server, localhost/strata-qwen4:0.2.28, is the way back: put that tag below and recreate.
 name: strata-qwen4
 services:
   strata_qwen4:
-    image: localhost/strata-qwen4:0.2.28
+    image: localhost/strata-qwen4:0.2.28-fork
     build:
-      context: docker/local
-      dockerfile: Containerfile.jsonschema
+      context: .
+      dockerfile: docker/local/Containerfile.qwen4
       args:
         BASE: ghcr.io/niko1221/strata:0.2.28-cuda13
     container_name: strata_qwen4

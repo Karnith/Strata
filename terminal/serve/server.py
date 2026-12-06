@@ -344,6 +344,7 @@ from serve import ling32_kind  # noqa: E402
 from serve import ling32_dialect  # noqa: E402
 from serve import qwen4_kind  # noqa: E402
 from serve import qwen4_dialect  # noqa: E402
+from serve import slot_sessions  # noqa: E402   (the story-engine fork: strata_session)
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
 from strata_control import tls  # noqa: E402
@@ -1133,6 +1134,7 @@ class StrataEngine:
         self.slot_prompt: list[list[int]] = [[] for _ in range(self.batch)]
         self.slot_used = [0.0] * self.batch
         self.slot_live: list[dict | None] = [None] * self.batch   # /metrics: the request in each slot
+        self.slot_sessions = slot_sessions.Sessions(self.batch)   # strata_session: which session holds each slot (serve/slot_sessions.py)
         # #1012: the admission state belongs to the server, not to one engine process.  restart() runs this again
         # while requests still wait on it (they hold these very objects), so it is made once and kept: new ones
         # would leave the waiters on a lock and a condition nobody notifies, with their counts missing from the
@@ -2161,11 +2163,13 @@ class StrataEngine:
                     continue
                 if getattr(rq, "_strata_co", False) or len(prompt) < 32 or total + len(prompt) > COALESCE_TOKENS:
                     continue
-                slot = self.pick_slot(prompt)
+                theirs = getattr(rq, "_strata_session", None)      # (the fork) the waiting request's strata_session
+                slot = self.pick_slot(prompt, session=theirs)
                 if slot is None:
                     break
                 self.slot_busy[slot] = True
                 self.slot_claims.add(slot)
+                self._session_claim(slot, theirs)
                 self.slot_held[slot] = []
                 rq._strata_preslot = slot
                 rq._strata_co = True
@@ -2326,6 +2330,12 @@ class StrataEngine:
                 first_at = time.time()
             pending.append(t)
         prompt, left = list(ids), int(max_new)
+        session = slot_sessions.session_of(sampling)    # (the fork) strata_session: the slot this request keeps to (serve/slot_sessions.py)
+        if session is not None:
+            with self.slot_cv:
+                slot_sessions.table(self).on = True
+            if cancel is not None:
+                cancel._strata_session = session        # (for _coalesce, which may pick its slot while it waits)
 
         def leg_keys() -> str:
             """The budget's hold counts what this pass still has: a leg that starts after `out` tokens of it holds the rest (at least one);
@@ -2371,6 +2381,8 @@ class StrataEngine:
                 else:
                     pic_solo = getattr(self, "q4s", False) and bool((sampling or {}).get("strata_hy4_images"))   # Qwen4 pictures (strata-q4-lite): the engine reads them as the single request (GEN, image= keys) while nothing else runs
                     solo = alone and (left > 1 or pic_solo) and (pic_solo or not (not embeddings and self._turn_in_slot(prompt)))
+                    if solo and not pic_solo and self._slot0_sessions():
+                        solo = self._session_solo(prompt, session)    # (the fork) slot 0 is another session's: read in this one's slot instead
                 if solo:
                     if getattr(self, "inkling_engine", False) and self.batch:
                         if (self.batch == 1 and not self._side_note_said and len(self.slot_held[0]) >= self.SIDE_REQUEST_MIN
@@ -2382,6 +2394,14 @@ class StrataEngine:
                         self.slot_used[0] = time.time()     # (#7226: the solo path used slot 0 now: the least-recently-used choice and the keep window read it)
                         if not (" ckpt=0" in keys0 and self.inkling_keep_chats() and prompt[:len(self.slot_prompt[0])] == self.slot_prompt[0]):
                             self.slot_prompt[0] = list(prompt)   # (a later pass, ckpt=0, keeps the first pass's checkpoint: so does this record, #7226)
+                        solo_leg = (list(prompt), len(out), self.gen)
+                    elif self._slot0_sessions():
+                        # (the fork) Qwen4's single request is slot 0's conversation: recorded as Inkling's is (what it leaves there is
+                        # written when it ends, solo_leg), and its session lives in slot 0 now
+                        with self.slot_cv:
+                            self._session_claim(0, session)
+                        self.slot_held[0] = list(prompt)      # (a start of what it will hold: moved to a slot when another request comes, it finds slot 0 again)
+                        self.slot_used[0] = time.time()
                         solo_leg = (list(prompt), len(out), self.gen)
                     pf = self.pen_from_key(orig_len, len(prompt))
                     head = f"GENI {left}{leg_keys()}{pf} {embeddings}" if embeddings else f"GEN {left}{leg_keys()}{pf}"
@@ -2407,10 +2427,11 @@ class StrataEngine:
                         if (reserved is None and not out and not embeddings and yields < self.YIELDS_MAX and
                                 self._shorter_waiting(len(prompt))):
                             with self.slot_cv:          # the slot the part read will wait in
-                                reserved = self.pick_slot(prompt)
+                                reserved = self.pick_slot(prompt, session=session)
                                 if reserved is not None:
                                     self.slot_busy[reserved] = True
                                     self.slot_claims.add(reserved)
+                                    self._session_claim(reserved, session)
                             if reserved is not None:
                                 self._send_for(born, f"BYIELD {reserved}")
                     for x in self._control(cancel, arrived, stop_when=others, on_quiet=give_way,
@@ -2461,11 +2482,13 @@ class StrataEngine:
                             if deadline is not None and time.monotonic() >= deadline:
                                 raise QueueWaitExpired("the inference queue wait deadline expired; retry later")
                             patience = pick_t0 + self.OWN_SLOT_WAIT_S
+                            mine_until = pick_t0 + slot_sessions.WAIT_S     # (the fork) how long it waits for its session's busy slot
                             with self.slot_cv:
-                                slot = self.pick_slot(prompt, patience_until=patience)
+                                slot = self.pick_slot(prompt, patience_until=patience, session=session, session_until=mine_until)
                                 if slot is not None:
                                     self.slot_busy[slot] = True
                                     self.slot_claims.add(slot)
+                                    self._session_claim(slot, session)
                                     if admit_wait:
                                         admit_wait = False
                                         self.admitting = max(0, self.admitting - 1)
@@ -2480,7 +2503,7 @@ class StrataEngine:
                                 self.ctl.release()
                                 holding = False
                             with self.slot_cv:
-                                if self.pick_slot(prompt, patience_until=patience) is None:
+                                if self.pick_slot(prompt, patience_until=patience, session=session, session_until=mine_until) is None:
                                     if (ENGINE_STALL_S or 0) > 0 and time.monotonic() - admit_since >= ENGINE_STALL_S:
                                         # the stall check of #1317 only watches a request on the control lines; one
                                         # waiting here is covered by looking for a slot nobody owns, and by saying so
@@ -2491,7 +2514,7 @@ class StrataEngine:
                                                   f"for a free slot (busy: {busy}, in use: {sorted(self.slot_claims)}, "
                                                   f"ending: {sorted(self.slot_releasing)}) (issue #1603)", flush=True)
                                     self._reap_orphan_slots()
-                                if self.pick_slot(prompt, patience_until=patience) is None:
+                                if self.pick_slot(prompt, patience_until=patience, session=session, session_until=mine_until) is None:
                                     wait_remaining = deadline - time.monotonic() if deadline is not None else 1.0
                                     self.slot_cv.wait(timeout=min(1.0, max(0, wait_remaining)))
                             if cancel.is_set():
@@ -2842,10 +2865,14 @@ class StrataEngine:
         "dflash2" (drafting.engine_info), and the check for "dspark" alone silently turned the slot-0 preference off."""
         return bool(getattr(self, "inkling_engine", False) and (getattr(self, "info", None) or {}).get("drafting") in ("dspark", "dflash2"))
 
-    def pick_slot(self, prompt: list[int], patience_until: float | None = None) -> int | None:
+    def pick_slot(self, prompt: list[int], patience_until: float | None = None,
+                  session: str | None = None, session_until: float | None = None) -> int | None:
         """A free slot for `prompt` (the caller holds slot_cv): the one whose held tokens are the longest start of the
         prompt (the engine then reads only the rest), else an empty one, else the one used longest ago - so the
-        conversations other slots hold stay for their next turns.  None: every slot is busy."""
+        conversations other slots hold stay for their next turns.  None: every slot is busy.
+        (The fork) once a request has named a strata_session, the free slots are first narrowed to the ones this request
+        may take (serve/slot_sessions.py: its session's own slot, else the slots no live session holds); None also while
+        it waits for its session's busy slot, until `session_until`."""
         if patience_until is not None and getattr(self, "inkling_engine", False) and time.monotonic() < patience_until:
             # a second pass of a request (the thinking budget's wrap-up: the prompt plus what the first pass wrote plus the wrap-up) arrives while
             # the first pass's slot is still being released: it waits for that slot, instead of taking the only free one (the chat's) and wiping it
@@ -2856,6 +2883,10 @@ class StrataEngine:
         free = [b for b in self.slot_order if not self.slot_busy[b]]
         if not free:
             return None
+        if slot_sessions.on(self):
+            free = self.slot_sessions.allowed(self, free, session, session_until)
+            if not free:
+                return None
         gs = getattr(self, "slot_gs", 0)
         if gs > 1:
             # pipelined groups of several slots: the engine keeps no idle slot below a busy one as a conversation cache
@@ -2891,6 +2922,27 @@ class StrataEngine:
                                         len(self.slot_held[b]) >= self.SIDE_REQUEST_MIN,
                                         self.slot_used[b]))
 
+    def _session_claim(self, slot: int, session: str | None) -> None:
+        """(The fork; the caller holds slot_cv) the request of `session` took `slot`: its session lives there now, and a request of no
+        session that took a session's slot ends that session's hold on it.  Nothing while no request has named a session."""
+        if not slot_sessions.on(self):
+            return
+        before, moved = self.slot_sessions.claim(slot, session)
+        if moved:
+            print(f"[strata] session {session}: slot {slot}" + (f" (was slot {before})" if before is not None else ""), flush=True)
+
+    def _slot0_sessions(self) -> bool:
+        """(The fork) a request has named a session, and this engine's single request runs in slot 0 (Qwen4's strata-q4-lite)."""
+        return getattr(self, "q4s_engine", False) is True and self.batch > 1 and slot_sessions.on(self)
+
+    def _session_solo(self, prompt: list[int], session: str | None) -> bool:
+        """(The fork) on such an engine, a request that is alone goes the solo way (GEN: slot 0's conversation, with the MTP
+        drafter) only when slot 0 is a slot it may take: its session's own, or one no live session holds.  Otherwise it is read
+        by BGEN in the slot pick_slot gives it, and slot 0 keeps its own session's conversation."""
+        with self.slot_cv:
+            free = [b for b in self.slot_order if not self.slot_busy[b]]
+            return 0 in free and 0 in self.slot_sessions.allowed(self, free, session, None)
+
     def slots_view(self) -> list[dict]:
         """/metrics: each batch slot - idle (with the tokens it holds for a next turn), reading or decoding."""
         now, view = time.time(), []
@@ -2904,6 +2956,9 @@ class StrataEngine:
                          "prompt_read": r.get("prompt_read") if r["state"] == "reading" else None,
                          "generated": r["generated"], "elapsed_s": round(now - r["started"], 1),
                          "tok_s": round(r["generated"] / max(1e-6, now - ft), 1) if ft else None})
+        if slot_sessions.on(self):          # (the fork) the session that holds each slot, while it lasts
+            for v in view:
+                v["session"] = self.slot_sessions.live(self, v["slot"], now)
         return view
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
@@ -6420,6 +6475,7 @@ class Service:
         """Check per-request ``loop_passes`` against the loaded engine's ``INFO loop_passes`` before sending a request."""
         if not isinstance(req, dict):
             return
+        slot_sessions.check_request(req)                # (the fork) a bad strata_session is a 400 too
         lp = req.get("loop_passes")
         if lp is None:
             return
