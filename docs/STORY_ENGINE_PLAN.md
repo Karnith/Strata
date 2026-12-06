@@ -423,11 +423,28 @@ the user's request first in the queue, but once it streams, a background read be
     engine is sent it (`slot_priority.engine_takes_bg`).
 - **Checked:** the engine builds for CUDA (sm_89). The server's unit tests (`terminal/serve/test_slot_priority.py`,
   `BgKey`): the key goes only on a background request, and only to a q4 engine whose INFO says `decode_steps` above 1.
-- **Not checked:** anything on the card. With K = 1 the loop is upstream's, but that is not measured either. HIP is
-  not built.
-- **Measured next (on the container, when it is free):** a streamed answer's tokens/s while a long background prompt
-  is read beside it, and that read's time, with K = 1, 4 and 8. K = 1 doubles as the check that nothing changed.
-  Without storyaiapp marking its background calls (phase 5), this phase does nothing.
+- **Checked on the card (2026-12-05, RTX 4090, Balanced, 3 slots, int8 KV, phase 7's image, from WSL).** A
+  1,500-token answer (greedy, thinking off) starts; 1 s later a 13,098-token prompt with a 20-token answer arrives,
+  marked `"background"` or not. "During" is the first answer's tokens/s from the long request's send to its first
+  token. Two rounds each:
+
+  | K | Marked: the answer during the read | Marked: the read | Not marked: the answer during the read | Not marked: the read |
+  |---|---|---|---|---|
+  | 1 | 8, 8 tok/s | 5.6, 5.8 s | 8, 8 tok/s | 7.6, 6.1 s |
+  | 4 | 23, 23 tok/s | 7.1, 7.1 s | 11, 8 tok/s | 5.9, 5.8 s |
+  | 8 | 36, 36 tok/s | 9.1, 9.0 s | 9, 8 tok/s | 5.4, 5.5 s |
+
+  - K = 1 is upstream's 8 tok/s. With K, a marked read gives the answer about 3 times (K = 4) or 4.5 times (K = 8)
+    as many tokens, and itself takes 25% or 60% longer. A read that is not marked is unchanged.
+  - Before the read the answer ran at about 160 tok/s; after it, about 80, in every row. The answer runs alone with
+    the MTP drafter until the second request comes, then moves to a batch slot. It stays there without the drafter
+    for the rest of its answer, even once it decodes alone again (upstream: MTP only on the single-request path,
+    `q4_serve_batch.hpp`). That is part of problem 8.
+- **Not checked:** that a background read gives the same tokens with K > 1 as with K = 1 (its chunks are the same, but
+  no token-for-token comparison was run). HIP is not built.
+- **Left off in the container** (K = 1): storyaiapp does not mark background calls yet, and in its Q4D replay the
+  narrator streamed alone in 25 of 28 calls, so nothing would change. Turn it on with
+  `STRATA_Q4_DECODE_STEPS=4 docker-compose -f docker-compose.qwen4.yml up -d` once background calls are marked.
 
 ### Later, each only if the numbers ask for it
 
@@ -435,6 +452,10 @@ the user's request first in the queue, but once it streams, a background read be
 - Tools together with a structured answer (problem 11).
 - A clear answer instead of a 502 when a structured answer reaches its cap (problem 10). First check what 0.2.28
   does.
+- The model's text in a structured answer's 502, opt-in. The server checks the answer before anything records it, so
+  a 502 keeps no text. In the replay of storyaiapp's 14 perception calls (2026-12-05, thinking off, temperature 0.2,
+  5 sends each), 5 failed every time with "Expecting value: line 1 column 1". Sent without `response_format`, 4 of
+  them were refusals and 1 was story prose instead of JSON. The client could not tell a refusal from a format error.
 - MTP drafting with several requests at once on Qwen4 (problem 8). Hard.
 - Warming the expert cache after a start (problem 12).
 - `BYIELD` in Qwen4's engine: a long prompt read gives way at a chunk boundary to a waiting request, as the Strata
