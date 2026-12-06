@@ -22,6 +22,7 @@
 
 #include "q4_ckpt.hpp"
 #include "q4_engine.hpp"
+#include "q4_lp.hpp"
 #include "q4_mtp.hpp"
 #include "q4_vision.hpp"
 
@@ -150,6 +151,7 @@ struct GenReq {
     int loop_passes = 0;       // GEN loop_passes=N (0: not given)
     int pin = -1;              // Q4-CKPT: pin=N, a checkpoint at the first N tokens (strata_prefix); taken only with --slot-ckpt
     bool ckpt = true;          // Q4-CKPT: ckpt=0, no turn checkpoint for this prompt (strata_checkpoint: false)
+    LpAsk lp;                  // Q4-LP (story-engine fork, q4_lp.hpp): logprobs=K / allowed=..., an LP line after a token
     std::vector<int> ids;
     bool has_penalty() const { return pen_repeat != 1.0f || pen_freq != 0.0f || pen_present != 0.0f; }
 };
@@ -212,6 +214,7 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
         else if (key == "loop_passes") r.loop_passes = static_cast<int>(d);
         else if (key == "pin") r.pin = static_cast<int>(d);            // Q4-CKPT (ignored without --slot-ckpt)
         else if (key == "ckpt") r.ckpt = d != 0.0;
+        else if (lp_key(key, val, r.lp)) continue;                        // Q4-LP: logprobs= / allowed=
         else if (key == "loop_cd_omega" || key == "loop_cd_thinking") continue;   // the owner's Loop has its own </think> gate: nothing to set per request
         else if (key == "thinking" || key == "pcie_frac" || key == "spec_min_p" || key == "prefill_pipe") continue;   // not ours (the template is Python-side) / tuning keys of other engines
         else {
@@ -296,6 +299,24 @@ inline int pick(const float* lg, int V, const GenReq& q, std::mt19937_64& rng) {
     return idx[cut - 1];
 }
 
+// Q4-LP (story-engine fork, q4_lp.hpp).  The logits the LP line is read from: the row itself (pick reads it, never writes it), or a copy taken before the
+// penalties change it.  nullptr when the request asked for no logprobs.
+inline const float* lp_row(const GenReq& q, const std::vector<float>& lg, std::vector<float>& keep) {
+    if (!q.lp.on()) return nullptr;
+    if (!q.has_penalty()) return lg.data();
+    keep.assign(lg.begin(), lg.end());
+    return keep.data();
+}
+
+// "T <id>", and when the request asked, its LP line in the same flush (the server reads the line right after the token).  Without logprobs: proto("T %d") as before.
+inline void proto_token(int t, const GenReq& q, const float* row, int V) {
+    if (!q.lp.on()) { proto("T %d", t); return; }
+    const std::string l = "T " + std::to_string(t) + "\n" + lp_line(row, V, t, q.lp) + "\n";
+    FILE* o = g_out ? g_out : stdout;
+    fputs(l.c_str(), o);
+    fflush(o);
+}
+
 // Pictures of a GEN request: one image=<path> key per <|image_pad|> placeholder (inside <|vision_start|> ... <|vision_end|>); the engine encodes them, expands the run and builds the M-RoPE table.
 // Returns 1: a picture request (q.ids expanded, mp built, the IMG lines sent); 0: text; -1: an ERR line was sent and the request is over.
 inline int pictures_prepare(const Q4Engine& E, const ServeCfg& cfg, GenReq& q, MmPrompt& mp) {
@@ -358,6 +379,7 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
     int fed = 0;               // positions of tok whose KV / state is resident (== E.pos() when valid)
     std::vector<float> lg;
     std::vector<int> cnt;
+    std::vector<float> lp_keep;   // Q4-LP: a copy of the logits when penalties change them (lp_row)
     std::unique_ptr<SpecDecoder> spec;
     if (cfg.mtp) spec.reset(new SpecDecoder(E, *cfg.mtp, cfg.spec_k));
     SlotCkpts ck;                 // Q4-CKPT (story-engine fork, q4_ckpt.hpp): off without --slot-ckpt, and with the Loop
@@ -473,15 +495,16 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
         const double t1 = now_s();
         while (made < limit) {
             if (lg.size() < static_cast<size_t>(V) || !finite_row(lg.data(), V)) { finish = "nonfinite"; break; }
+            const float* lpr = lp_row(q, lg, lp_keep);   // Q4-LP
             apply_penalties(lg.data(), V, q, tok, cnt);
             const int next = pick(lg.data(), V, q, rng);
             tok.push_back(next);
             ++made;
-            proto("T %d", next);
+            proto_token(next, q, lpr, V);
             if (is_eos(next)) { finish = "stop"; break; }
             if (in.stop.load()) { finish = "cancel"; break; }
             if (made >= limit) break;
-            if (spec && !mm_req && made == 1) {
+            if (spec && !mm_req && made == 1 && !q.lp.on()) {   // (Q4-LP: a request with logprobs decodes one token at a time, each from logits on the host)
                 // speculative rounds for the rest of the request (the first token above came from the prefill logits through the normal sampler)
                 SpecSampling sp;
                 sp.temperature = q.temperature; sp.top_p = q.top_p; sp.min_p = q.min_p; sp.top_k = q.top_k; sp.seed = q.seed;

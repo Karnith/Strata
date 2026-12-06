@@ -59,6 +59,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
     in.start();
     std::string line, err;
     std::vector<int> cnt;
+    std::vector<float> lp_keep;   // Q4-LP: a copy of the logits when penalties change them (lp_row)
     std::unique_ptr<SpecDecoder> spec;
     if (cfg.mtp) spec.reset(new SpecDecoder(E, *cfg.mtp, cfg.spec_k));
     auto is_eos = [&](int t) { return std::find(cfg.eos.begin(), cfg.eos.end(), t) != cfg.eos.end(); };
@@ -132,15 +133,16 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         const double t1 = now_s();
         while (made < limit) {
             if (lg.size() < static_cast<size_t>(V) || !finite_row(lg.data(), V)) { finish = "nonfinite"; break; }
+            const float* lpr = lp_row(q, lg, lp_keep);   // Q4-LP
             apply_penalties(lg.data(), V, q, s.tok, cnt);
             const int next = pick(lg.data(), V, q, rng);
             s.tok.push_back(next);
             ++made;
-            proto("T %d", next);
+            proto_token(next, q, lpr, V);
             if (is_eos(next)) { finish = "stop"; break; }
             if (in.stop.load()) { finish = "cancel"; break; }
             if (made >= limit) break;
-            if (spec && !mm_req && made == 1) {
+            if (spec && !mm_req && made == 1 && !q.lp.on()) {   // (Q4-LP: a request with logprobs decodes one token at a time, each from logits on the host)
                 SpecSampling sp;
                 sp.temperature = q.temperature; sp.top_p = q.top_p; sp.min_p = q.min_p; sp.top_k = q.top_k; sp.seed = q.seed;
                 sp.pen_repeat = q.pen_repeat; sp.pen_freq = q.pen_freq; sp.pen_present = q.pen_present; sp.pen_last_n = q.pen_last_n; sp.pen_from = q.pen_from;
@@ -269,12 +271,13 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         } else if (s.lg.size() < static_cast<size_t>(V) || !finite_row(s.lg.data(), V)) {
             finish = "nonfinite";
         } else {
+            const float* lpr = lp_row(s.q, s.lg, lp_keep);   // Q4-LP
             apply_penalties(s.lg.data(), V, s.q, s.tok, cnt);
             const int next = pick(s.lg.data(), V, s.q, s.rng);
             s.tok.push_back(next);
             made = 1;
             s.made = 1;
-            proto("T %d", next);
+            proto_token(next, s.q, lpr, V);
             if (is_eos(next)) finish = "stop";
             else if (s.limit <= 1) finish = "length";
             else if (in.stop.load()) finish = "cancel";

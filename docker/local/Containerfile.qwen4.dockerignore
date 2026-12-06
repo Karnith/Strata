@@ -6,3 +6,4 @@
 !build-q4lite-fork/BUILD-q4lite.json
 !docker/local/install_q4lite_local.py
 !terminal/serve/slot_ckpt.py
+!terminal/serve/q4_logprobs.py

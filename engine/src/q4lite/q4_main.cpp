@@ -648,6 +648,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata-q4-lite: slot checkpoints on: %d per slot, %.1f MiB each, in host memory (turn token %d)\n", want, eng.ckpt_bytes() / 1048576.0, o.turn_token);
             }
         }
+        sc.extra_info += " logprobs=1";   // Q4-LP (story-engine fork, q4_lp.hpp): the server sends logprobs= / allowed= only to an engine whose INFO says so
         if (vision_on && eng.mm_enabled()) sc.vision = &vision;
         // After an "ERR ..." line the serve loop returns 1, but the reader thread of LineInput is still blocked in getline(std::cin) on the Control's open pipe and holds the stdin lock; the libc exit() that
         // follows a return from main takes that lock and never returns (glibc: the process sits in futex_wait for ever, GPU idle, no exit code).  Leave at once instead; the OS frees the card.

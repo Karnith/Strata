@@ -143,11 +143,11 @@ fields for clients that can send them. storyaiapp now sends one (see 1b), so it 
   slot and left the first's alone; two requests of one session at once: the second waited 5 s for the slot, then
   moved. A 1,492-token answer in slot 2 (no drafts) took about 15 s, about 100 tokens/s, against 160 to 190 on the
   solo path earlier (rough: the two requests overlapped for part of it).
-- **What it does not do yet on Qwen4: reuse.** The engine reuses a slot only for a prompt that extends what it holds
-  (the prompt and its answer). storyaiapp's next call never does: its prompts are the story so far plus a new
-  question, not the last answer. So on Qwen4 the sessions keep each kind of call in its slot, ready for phase 4's
-  checkpoints, but they read no fewer tokens until then. On Flash-Next they would help at once (prefix pin, turn
-  checkpoints and the conversation cache).
+- **Reuse on Qwen4 comes with phase 4.** The published engine reuses a slot only for a prompt that extends what it
+  holds (the prompt and its answer). storyaiapp's next call never does: its prompts are the story so far plus a new
+  question, not the last answer. So without phase 4's checkpoints (`STRATA_Q4_SLOT_CKPT`) the sessions keep each
+  kind of call in its slot but read no fewer tokens. On Flash-Next they help at once (prefix pin, turn checkpoints
+  and the conversation cache).
 - **`strata_slot`** (a number, go to that slot): not built. Only needed if a session must own slot 0 (the drafter)
   on Qwen4; phase 0 shows whether that matters.
 - **Measured next:** phase 0's replay with and without sessions.
@@ -192,12 +192,34 @@ Needed before any engine change (phases 3 and 4).
 
 Answers problem 6.
 
-- **Engine:** Qwen4's engine writes the top-K probabilities of each token, in the same line format the Strata
-  engine uses, when a request asks for them. One-token requests first (all storyaiapp needs); every slot.
-- **Server:** passes the request's `logprobs` to Qwen4's engine when the engine says it can, and stops refusing.
-- **Checked:** the top token and its probability match the GGUF build's (`strata` program) on the same prompts.
-- **storyaiapp:** the body check goes back to `probabilities`. **Measured:** R-014's labelled set (22 of 23 slips
-  caught on Flash-Next).
+- **Built (2026-12-05).** Always on in the fork's engine: a request that does not ask is answered as before.
+  - **Engine** (`engine/src/q4lite/q4_lp.hpp`): `logprobs=K` (0 to 20) and `allowed=a,b,c` on a GEN or BGEN line.
+    After the token, an `LP` line in the Strata engine's format (`emit_lp_line` in `engine/src/program/generate.cpp`):
+    the token's log probability, then the K most likely ids, or only the `allowed` ids. It is read from the logits
+    before penalties and temperature, and written in the same flush as the token. The first token of every request
+    gets one, in every slot. The single request (slot 0) gets one for each later token too: when it asks for
+    logprobs it decodes one token at a time, because MTP keeps no logits on the host. A slot's later tokens (`BT`)
+    get none, as with the Strata engine. The INFO line says `logprobs=1`.
+  - **Server** (`terminal/serve/q4_logprobs.py`): when INFO says `logprobs=1`, `logprobs`, `top_logprobs` and
+    `allowed_token_ids` go to the engine, and the 400 is lifted. The published engine is still refused, and
+    `logit_bias` still is. The server's own rules stay: with slots, logprobs only for `max_tokens` 1 (a longer
+    request is a 400 that says so). The LP lines are read by the reader every engine shares.
+- **Checked (2026-12-05, RTX 4090, Balanced, 3 slots, checkpoints on, from WSL), greedy, one token:**
+  - "Is Paris the capital of France?": `Yes` 1.0000. "Is the Moon larger than the Earth?": `No` 0.9992. A coin
+    flip: `T` 0.56, `He` 0.43. The chosen token is the most likely, its probability is the first alternative's, and
+    the alternatives sum to at most 1.
+  - `allowed_token_ids` (Yes/No, He/T): the two renormalised are each id's share of the two in the top-20 list, to
+    4 decimals.
+  - The same prompt again (the slot holds it): the same numbers. Three different prompts read cold together in
+    three slots (one joint read) against each read alone: the same numbers to 4 decimals.
+  - `max_tokens` 8 with logprobs: the server's 400. `logit_bias`: still a 400.
+  - Requests without logprobs: the phase 2 comparison again (greedy answers alone and two at once, cold reads, the
+    count). The same answers as the published engine, token for token. The count ran at 236 to 248 tokens/s.
+- **Not checked:** against the GGUF build, as this plan first said. That build is Unsloth's quant, a different
+  file (not downloaded here), so its numbers would differ anyway. Also not checked: `--parallel 1` (the single loop
+  in `q4_serve.hpp`, where a request may ask for logprobs on every token), and the HIP build.
+- **storyaiapp:** the body check goes back to `probabilities`. **Measured next:** R-014's labelled set (22 of 23
+  slips caught on Flash-Next).
 
 ### Phase 4: checkpoints on Qwen4
 
