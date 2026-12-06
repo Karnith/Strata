@@ -86,6 +86,10 @@ services:
       # An entry is 63 MiB of state plus 2.9 MiB per 256 tokens of cells (this container's int8 KV), and prompts that start alike share their cells. It replaces the
       # per-slot checkpoints above. On here (8192, measured 2026-12-05, docs/STORY_ENGINE_PLAN.md phase 6); 0 = off: STRATA_Q4_PREFIX_CACHE_MIB=0 docker-compose ... up -d
       STRATA_Q4_PREFIX_CACHE_MIB: "${STRATA_Q4_PREFIX_CACHE_MIB:-8192}"
+      # The fork's decode steps (phase 7): while a prompt marked "strata_priority": "background" is read beside an answer that is not background, the
+      # engine gives that answer this many decode steps for each 256-token chunk it reads of the background prompt (upstream: 1, so the answer streams
+      # at ~8 tokens/s during the read). The background read takes longer by the same steps. 1 = off (as upstream). Not measured yet: off here.
+      STRATA_Q4_DECODE_STEPS: "${STRATA_Q4_DECODE_STEPS:-1}"
       # The fork's trace line (phase 1a): 1 = one line per finished request about its slot (counts, times and hashes,
       # no text) in the server's log, /data/state/strata/runtime/launch-docker.server.log. On here while storyaiapp is tested; 0 = off.
       STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-1}"

@@ -329,6 +329,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
 
     std::vector<int> rows, ids, am, jk, jn, jw, jids;
     std::vector<float> lgall, jl;
+    int dstep_pass = 0;             // Q4-DSTEP: passes since the last chunk read while a background read gives way
     for (;;) {
         // ---- lines: block when there is nothing to run, otherwise take what has arrived
         if (!any_busy()) {
@@ -346,8 +347,21 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         }
         if (quit || (in.at_eof() && !any_busy())) break;
 
+        // ---- Q4-DSTEP (story-engine fork): with --decode-steps K > 1, while only background prompts (bg=1) wait to be read and a foreground answer is being
+        // streamed, a chunk is read every K-th pass and the passes between run the decode step alone.  One chunk (about 120 ms at 256 tokens) per decode step
+        // held a streamed answer to about 8 tok/s beside a long read; K steps per chunk give it up to K times that, and the background read takes longer.  The
+        // chunks themselves are the same (the same grid, the same checkpoints).  K = 1, nothing marked, a foreground prompt waiting or a stop: every pass reads.
+        bool read_now = true;
+        if (cfg.decode_steps > 1 && !adm.empty() && !in.stop.load()) {
+            bool fg_dec = false, all_bg = true;
+            for (const Sl& s : sl) if (s.st == St::Decode && !s.stop_req && !s.q.bg) fg_dec = true;
+            for (int k : adm) if (!sl[k].q.bg || sl[k].stop_req) all_bg = false;
+            if (fg_dec && all_bg) read_now = ++dstep_pass >= cfg.decode_steps;
+        }
+        if (read_now) dstep_pass = 0;
+
         // ---- one prompt chunk of the oldest admission
-        if (adm.size() > 1 || (adm.size() == 1 && sl[adm.front()].co)) {
+        if (read_now && (adm.size() > 1 || (adm.size() == 1 && sl[adm.front()].co))) {
             // several prompts at once (BGEN / BCO lines that arrived together): ONE pass over the rows of all of them, so every routed expert and dense weight is read once for all the prompts.
             // The pass holds at most one chunk of rows; the shortest remainders are served in full, the longer ones share what is left.
             std::vector<int> order(adm.begin(), adm.end());
@@ -398,7 +412,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
                 else if (in.stop.load() && !stopped) { stopped = true; finish_admission(k, true); }   // STOP ends the oldest prompt still being read
             }
             if (stopped) in.stop.store(false);
-        } else if (!adm.empty()) {
+        } else if (read_now && !adm.empty()) {
             const int k = adm.front();
             Sl& s = sl[k];
             E.select_slot(k);

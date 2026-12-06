@@ -1529,7 +1529,7 @@ class StrataEngine:
 
     @staticmethod
     def sampling_keys(sampling: dict, *, hy4: bool = False, inkling: bool = False, ling32: bool = False, split: bool = False, q4s: bool = False,
-                      q4_ckpt: bool = False, q4_lp: bool = False) -> str:
+                      q4_ckpt: bool = False, q4_lp: bool = False, q4_bg: bool = False) -> str:
         if q4s:
             # Qwen4's standalone engine (serve/qwen4_kind.py, qwen4_family.STRATA_GEN_KEYS): temperature, top_p, top_k (at most 64), min_p, the three penalties and their window, seed.  Never hold=, logprobs=, image=, the 
             # loop keys or any other: the engine answers `ERR unsupported key` (pen_from is added per continued leg by pen_from_key; thinking= is not needed: the template carries the level)
@@ -1574,6 +1574,8 @@ class StrataEngine:
                 keys += slot_ckpt.keys(sampling)
             if q4_lp:                                                           # (the fork) logprobs= / allowed= for an engine whose INFO says logprobs=1 (serve/q4_logprobs.py)
                 keys += q4_logprobs.keys(sampling)
+            if q4_bg:                                                           # (the fork) bg=1 for a background request, to an engine whose INFO says decode_steps (serve/slot_priority.py)
+                keys += slot_priority.bg_key(sampling)
             return keys
         if ling32:
             # Ling-3.2-Air (serve/ling32_kind.py): the GEN keys it takes are temperature, top_p, top_k and seed; anything else is `ERR unsupported key` (a request that asks for min_p
@@ -2339,7 +2341,8 @@ class StrataEngine:
                                    ling32=getattr(self, "ling32_engine", False),
                                    split=getattr(self, "split_engine", False),
                                    q4s=getattr(self, "q4s_engine", False),
-                                   q4_ckpt=slot_ckpt.engine_takes(self), q4_lp=q4_logprobs.engine_takes(self))   # (the hold's key goes on per leg: leg_keys below)
+                                   q4_ckpt=slot_ckpt.engine_takes(self), q4_lp=q4_logprobs.engine_takes(self),
+                                   q4_bg=slot_priority.engine_takes_bg(self))   # (the hold's key goes on per leg: leg_keys below)
         # logprobs: only an admission's token can have an LP line here (the slot's "BT" lines carry none), so the
         # server refuses these requests unless max_tokens is 1.  The lines go to the request itself, through its
         # cancel Event: several requests read control lines at once, and the engine's lp_lines is one attribute.

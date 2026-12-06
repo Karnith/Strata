@@ -62,6 +62,7 @@ struct ServeCfg {
     LookupCfg lookup;                                 // host draft sources (--lookup / --num-draft); off by default
     Q4Vision* vision = nullptr;                       // --vision: the picture reader (header checked, weights on the card at the first picture); null = pictures are off (ERR image)
     int slot_ckpt = 0;                                // Q4-CKPT (story-engine fork, q4_ckpt.hpp): checkpoints kept per slot (--slot-ckpt / STRATA_Q4_SLOT_CKPT); 0 = off
+    int decode_steps = 1;                             // Q4-DSTEP (story-engine fork, q4_serve_batch.hpp): decode steps per prompt chunk while a background prompt (bg=1) is read beside a streamed answer (--decode-steps / STRATA_Q4_DECODE_STEPS); 1 = as published
     int prefix_cache_mib = 0;                         // Q4-PCACHE (q4_ckpt.hpp PrefixCache): checkpoints with their KV cells, any slot resumes them (--prefix-cache / STRATA_Q4_PREFIX_CACHE_MIB); 0 = off
     int turn_tok = 248045;                            // the token that opens a chat turn (<|im_start|>): the turn checkpoints' mark (--turn-token)
 };
@@ -153,6 +154,7 @@ struct GenReq {
     int pin = -1;              // Q4-CKPT: pin=N, a checkpoint at the first N tokens (strata_prefix); taken only with --slot-ckpt
     bool ckpt = true;          // Q4-CKPT: ckpt=0, no turn checkpoint for this prompt (strata_checkpoint: false)
     LpAsk lp;                  // Q4-LP (story-engine fork, q4_lp.hpp): logprobs=K / allowed=..., an LP line after a token
+    bool bg = false;           // Q4-DSTEP (story-engine fork): bg=1, the request is background work (strata_priority); its prompt read gives way to the answers being streamed (--decode-steps)
     std::vector<int> ids;
     bool has_penalty() const { return pen_repeat != 1.0f || pen_freq != 0.0f || pen_present != 0.0f; }
 };
@@ -215,6 +217,7 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
         else if (key == "loop_passes") r.loop_passes = static_cast<int>(d);
         else if (key == "pin") r.pin = static_cast<int>(d);            // Q4-CKPT (ignored without --slot-ckpt)
         else if (key == "ckpt") r.ckpt = d != 0.0;
+        else if (key == "bg") r.bg = d != 0.0;                           // Q4-DSTEP (sent only to an engine whose INFO says decode_steps)
         else if (lp_key(key, val, r.lp)) continue;                        // Q4-LP: logprobs= / allowed=
         else if (key == "loop_cd_omega" || key == "loop_cd_thinking") continue;   // the owner's Loop has its own </think> gate: nothing to set per request
         else if (key == "thinking" || key == "pcie_frac" || key == "spec_min_p" || key == "prefill_pipe") continue;   // not ours (the template is Python-side) / tuning keys of other engines

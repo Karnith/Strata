@@ -44,6 +44,23 @@ def background(sampling) -> bool:
     return isinstance(sampling, dict) and sampling.get(FIELD) == "background"
 
 
+def engine_takes_bg(engine) -> bool:
+    """(Q4-DSTEP) The engine is a strata-q4-lite whose INFO line says decode_steps=K with K > 1: it reads a background
+    prompt more slowly beside a streamed answer, and is told which prompts are background with the BGEN key bg=1.
+    The published engine refuses the key, so it goes to no other engine."""
+    if getattr(engine, "q4s_engine", False) is not True:
+        return False
+    try:
+        return int(((getattr(engine, "info", None) or {}).get("decode_steps")) or 1) > 1
+    except (TypeError, ValueError):
+        return False
+
+
+def bg_key(sampling) -> str:
+    """(Q4-DSTEP) The BGEN key of a background request ("" for any other)."""
+    return " bg=1" if background(sampling) else ""
+
+
 class Priorities:
     """One engine's state, read and written under its slot_cv.  Made once and kept across engine restarts, as the
     admission state is: requests waiting through a restart still count."""

@@ -33,6 +33,35 @@ class TheField(unittest.TestCase):
             self.assertFalse(slot_priority.background(sampling))
 
 
+class BgKey(unittest.TestCase):
+    """(Q4-DSTEP) bg=1 goes on a background request's BGEN keys, and only to a q4 engine whose INFO says decode_steps > 1."""
+
+    class Engine:
+        def __init__(self, q4s=True, info=None):
+            self.q4s_engine = q4s
+            self.info = info or {}
+
+    def test_a_q4_engine_with_decode_steps_above_one(self):
+        self.assertTrue(slot_priority.engine_takes_bg(self.Engine(info={"decode_steps": "4"})))
+
+    def test_one_missing_or_odd_is_no(self):
+        for info in ({}, {"decode_steps": "1"}, {"decode_steps": "0"}, {"decode_steps": "x"}, {"decode_steps": None}):
+            self.assertFalse(slot_priority.engine_takes_bg(self.Engine(info=info)), info)
+
+    def test_another_engine_never(self):
+        self.assertFalse(slot_priority.engine_takes_bg(self.Engine(q4s=False, info={"decode_steps": "4"})))
+        self.assertFalse(slot_priority.engine_takes_bg(object()))
+
+    def test_the_key_only_on_background(self):
+        bg = {"strata_priority": "background", "temperature": 0.7}
+        fg = {"strata_priority": "foreground", "temperature": 0.7}
+        self.assertIn(" bg=1", server.StrataEngine.sampling_keys(bg, q4s=True, q4_bg=True))
+        self.assertNotIn("bg=", server.StrataEngine.sampling_keys(fg, q4s=True, q4_bg=True))
+        self.assertNotIn("bg=", server.StrataEngine.sampling_keys({"temperature": 0.7}, q4s=True, q4_bg=True))
+        self.assertNotIn("bg=", server.StrataEngine.sampling_keys(bg, q4s=True))            # (the engine does not take it)
+        self.assertNotIn("bg=", server.StrataEngine.sampling_keys(bg, q4_bg=True))          # (only the q4 engine's keys)
+
+
 class Queue(unittest.TestCase):
     """Requests wait for the control lines while a long read holds them; the order they take them in."""
 

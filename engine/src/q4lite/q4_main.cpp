@@ -102,6 +102,7 @@ struct Opts {
     int usage_swaps = 64;               // --usage-swaps N: swaps per round of the runtime expert usage tracking (0 = off)
     std::string usage_profile = "auto"; // --usage-profile PATH|auto|off: the per-user profile of the experts the runs really used (auto: STRATA_HOME/q4lite-usage/<model file>.bin)
     int slot_ckpt = -1;                 // Q4-CKPT (story-engine fork): --slot-ckpt N checkpoints kept per slot (q4_ckpt.hpp); -1 = STRATA_Q4_SLOT_CKPT, else 0 (off)
+    int decode_steps = -1;              // Q4-DSTEP (story-engine fork): --decode-steps K, decode steps per prompt chunk while a background prompt is read beside a streamed answer (q4_serve_batch.hpp); -1 = STRATA_Q4_DECODE_STEPS, else 1 (as published)
     int prefix_cache = -1;              // Q4-PCACHE (story-engine fork): --prefix-cache MIB of host memory for checkpoints any slot resumes (q4_ckpt.hpp PrefixCache); -1 = STRATA_Q4_PREFIX_CACHE_MIB, else 0 (off)
     int turn_token = 248045;            // --turn-token ID: the token that opens a chat turn (<|im_start|>), the turn checkpoints' mark
     long long ram_budget_mib = -1;      // --ram-budget-mib N: pinned RAM the expert tier may hold; the coldest experts beyond it are read from the model file (the SSD tier). -1 auto: physical RAM less --ram-reserve-mib (2 GiB); 0: no limit
@@ -170,6 +171,7 @@ bool parse_args(int argc, char** argv, Opts& o) {
         else if (a == "--ring-slots") o.ring_slots = std::atoi(next());
         else if (a == "--slot-ckpt") o.slot_ckpt = std::atoi(next());
         else if (a == "--prefix-cache") o.prefix_cache = std::atoi(next());
+        else if (a == "--decode-steps") o.decode_steps = std::atoi(next());
         else if (a == "--turn-token") o.turn_token = std::atoi(next());
         else if (a == "--parallel" || a == "--batch" || a == "--slots") o.parallel = std::atoi(next());   // batch slots (continuous batching); 1 = one request at a time
         else if (a == "--par-test") o.par_test = true;   // --prompts FILE --gen N --parallel P: the prompts alone, then in batch slots together: per-slot ids compared, aggregate tok/s
@@ -662,6 +664,16 @@ int main(int argc, char** argv) {
                 sc.extra_info += " prefix_cache=" + std::to_string(mib);
                 std::fprintf(stderr, "strata-q4-lite: prefix cache on: %d MiB of host memory, shared by the slots; an entry is %.1f MiB of state plus %.1f MiB per %d tokens of cells (turn token %d)\n",
                              mib, eng.ckpt_bytes() / 1048576.0, eng.kv_span_bytes(0, PrefixCache::kBlock) / 1048576.0, PrefixCache::kBlock, o.turn_token);
+            }
+        }
+        {   // Q4-DSTEP (story-engine fork, q4_serve_batch.hpp): off (1) unless asked; INFO says decode_steps=K so the server sends bg=1 for strata_priority background
+            int k = o.decode_steps;
+            if (k < 0) { const char* e = std::getenv("STRATA_Q4_DECODE_STEPS"); k = e ? std::atoi(e) : 1; }
+            k = std::min(std::max(k, 1), 32);
+            sc.decode_steps = k;
+            if (k > 1) {
+                sc.extra_info += " decode_steps=" + std::to_string(k);
+                std::fprintf(stderr, "strata-q4-lite: decode steps: %d per prompt chunk while a background prompt is read beside a streamed answer\n", k);
             }
         }
         sc.extra_info += " logprobs=1";   // Q4-LP (story-engine fork, q4_lp.hpp): the server sends logprobs= / allowed= only to an engine whose INFO says so

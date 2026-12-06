@@ -404,6 +404,31 @@ sets a whole conversation aside, cells included, so its monitor rarely showed 0 
   waits for the GPU, as a checkpoint does).
 - **Measured next:** the replay: cached tokens per call and the time per turn, against phase 4 and Flash-Next's run C.
 
+### Phase 7: decode steps beside a background read on Qwen4
+
+Why: Qwen4's batch loop reads one 256-token chunk of a prompt (about 120 ms), then runs one decode step for every
+answer being streamed. So an answer streams at about 8 tokens/s while another prompt is read beside it (measured
+2026-12-05 on phase 6's image: 185 to 196 tokens/s alone). This is upstream's design, not a regression. Phase 5 puts
+the user's request first in the queue, but once it streams, a background read beside it still slows it this way.
+
+- **Built (2026-12-05), off unless asked:** `STRATA_Q4_DECODE_STEPS=K` in the container, or the engine's
+  `--decode-steps K` (1 to 32). The rule, in `engine/src/q4lite/q4_serve_batch.hpp`:
+  - It applies only while every prompt waiting to be read is background and an answer that is not background is
+    being streamed. Then a chunk is read every K-th pass, and the passes between run the decode step alone.
+  - The answer gets up to K decode steps per chunk. The background read takes longer by those steps.
+  - The chunks are the same as without it: the same grid and the same checkpoints. A foreground prompt waiting, a
+    stop or K = 1 reads a chunk every pass, as upstream does.
+  - The engine says `decode_steps=K` in its INFO line. Only then does the server add `bg=1` to the `BGEN` line of a
+    request marked `"strata_priority": "background"` (phase 5). The published engine refuses that key, so no other
+    engine is sent it (`slot_priority.engine_takes_bg`).
+- **Checked:** the engine builds for CUDA (sm_89). The server's unit tests (`terminal/serve/test_slot_priority.py`,
+  `BgKey`): the key goes only on a background request, and only to a q4 engine whose INFO says `decode_steps` above 1.
+- **Not checked:** anything on the card. With K = 1 the loop is upstream's, but that is not measured either. HIP is
+  not built.
+- **Measured next (on the container, when it is free):** a streamed answer's tokens/s while a long background prompt
+  is read beside it, and that read's time, with K = 1, 4 and 8. K = 1 doubles as the check that nothing changed.
+  Without storyaiapp marking its background calls (phase 5), this phase does nothing.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.
