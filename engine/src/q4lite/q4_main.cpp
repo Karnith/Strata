@@ -101,6 +101,8 @@ struct Opts {
     long long test_pin_limit_mib = 0;   // --test-pin-limit-mib N: test hook, a pinned request above N MiB fails (the fail-soft shrink of the RAM tier)
     int usage_swaps = 64;               // --usage-swaps N: swaps per round of the runtime expert usage tracking (0 = off)
     std::string usage_profile = "auto"; // --usage-profile PATH|auto|off: the per-user profile of the experts the runs really used (auto: STRATA_HOME/q4lite-usage/<model file>.bin)
+    int slot_ckpt = -1;                 // Q4-CKPT (story-engine fork): --slot-ckpt N checkpoints kept per slot (q4_ckpt.hpp); -1 = STRATA_Q4_SLOT_CKPT, else 0 (off)
+    int turn_token = 248045;            // --turn-token ID: the token that opens a chat turn (<|im_start|>), the turn checkpoints' mark
     long long ram_budget_mib = -1;      // --ram-budget-mib N: pinned RAM the expert tier may hold; the coldest experts beyond it are read from the model file (the SSD tier). -1 auto: physical RAM less --ram-reserve-mib (2 GiB); 0: no limit
 };
 
@@ -165,6 +167,8 @@ bool parse_args(int argc, char** argv, Opts& o) {
         else if (a == "--usage-profile") o.usage_profile = next();
         else if (a == "--ram-reserve-mib") g_ram_reserve_mib = static_cast<uint64_t>(std::max<long long>(0, std::atoll(next())));
         else if (a == "--ring-slots") o.ring_slots = std::atoi(next());
+        else if (a == "--slot-ckpt") o.slot_ckpt = std::atoi(next());
+        else if (a == "--turn-token") o.turn_token = std::atoi(next());
         else if (a == "--parallel" || a == "--batch" || a == "--slots") o.parallel = std::atoi(next());   // batch slots (continuous batching); 1 = one request at a time
         else if (a == "--par-test") o.par_test = true;   // --prompts FILE --gen N --parallel P: the prompts alone, then in batch slots together: per-slot ids compared, aggregate tok/s
         else if (a == "--ids") o.ids_csv = next();
@@ -629,6 +633,21 @@ int main(int argc, char** argv) {
         if (use_mtp) { sc.mtp = &mtp; sc.spec_k = std::min(8, std::max(1, o.spec)); sc.lookup.min_match = o.lookup; sc.lookup.max_t = o.lookup_max_t; sc.lookup.digit0 = o.num_digit0; sc.lookup.cons_single = o.lookup_cons; sc.lookup.mtp_tau = o.mtp_conf; if (o.mtp_conf > 0.0f) sc.lookup.max_t = std::max(sc.lookup.max_t, sc.spec_k + 1); }
         sc.slots = eng.slots();
         sc.n_embd = model.cfg.D;
+        {   // Q4-CKPT (story-engine fork, q4_ckpt.hpp): off unless asked; INFO says slot_ckpt=N so the server sends pin= / ckpt=0
+            int want = o.slot_ckpt;
+            if (want < 0) { const char* e = std::getenv("STRATA_Q4_SLOT_CKPT"); want = e ? std::atoi(e) : 0; }
+            want = std::min(std::max(want, 0), 16);
+            if (want > 0 && eng.ckpt_bytes() == 0) {
+                std::fprintf(stderr, "strata-q4-lite: note: slot checkpoints are not available with this engine setup (the Loop): off\n");
+                want = 0;
+            }
+            sc.slot_ckpt = want;
+            sc.turn_tok = o.turn_token;
+            if (want > 0) {
+                sc.extra_info += " slot_ckpt=" + std::to_string(want);
+                std::fprintf(stderr, "strata-q4-lite: slot checkpoints on: %d per slot, %.1f MiB each, in host memory (turn token %d)\n", want, eng.ckpt_bytes() / 1048576.0, o.turn_token);
+            }
+        }
         if (vision_on && eng.mm_enabled()) sc.vision = &vision;
         // After an "ERR ..." line the serve loop returns 1, but the reader thread of LineInput is still blocked in getline(std::cin) on the Control's open pipe and holds the stdin lock; the libc exit() that
         // follows a return from main takes that lock and never returns (glibc: the process sits in futex_wait for ever, GPU idle, no exit code).  Leave at once instead; the OS frees the card.

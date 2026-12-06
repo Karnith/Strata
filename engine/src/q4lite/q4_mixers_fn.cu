@@ -560,6 +560,64 @@ public:
     }
 
     size_t state_bytes() const override { return arena_bytes_; }
+
+    // ---- Q4-CKPT (story-engine fork, q4_ckpt.hpp): one slot's carried state, layer by layer: a GDN layer's state S and conv history, an attention layer's indexer
+    size_t slot_ckpt_bytes() const override {
+        if (!m_ || T_ != 1) return 0;   // the Loop's extra passes are not covered
+        size_t n = 0;
+        for (int il = 0; il < nl_; ++il) n += gdn_[il].st.S ? gdn_state_bytes(gs_) + gdn_hist_bytes(gs_) : attn_ckpt_bytes(as_);
+        return n;
+    }
+
+    bool save_slot(int k, int pos, uint8_t* host, cudaStream_t s, std::string& err) override {
+        if (!slot_ckpt_bytes() || k < 0 || k >= S_) { err = "save_slot: no such slot"; return false; }
+        cudaDeviceSynchronize();   // the batched recurrences run on worker streams: everything of this slot is written before it is copied
+        const int lo = k * nl_ * T_;
+        for (int il = 0; il < nl_; ++il) {
+            const int i = lo + il;
+            if (gdn_[i].st.S) {
+                if (gdn_[i].pending) { err = "save_slot: a verify window is pending"; return false; }
+                cudaMemcpyAsync(host, gdn_[i].st.S, gdn_state_bytes(gs_), cudaMemcpyDeviceToHost, s);
+                host += gdn_state_bytes(gs_);
+                cudaMemcpyAsync(host, gdn_[i].st.hist, gdn_hist_bytes(gs_), cudaMemcpyDeviceToHost, s);
+                host += gdn_hist_bytes(gs_);
+            } else {
+                if (attn_[i].pending) { err = "save_slot: a verify window is pending"; return false; }
+                if (!attn_ckpt_save(as_, attn_[i].st, pos, host, s, err)) return false;
+                host += attn_ckpt_bytes(as_);
+            }
+        }
+        const cudaError_t e = cudaStreamSynchronize(s);
+        if (e != cudaSuccess) { err = std::string("save_slot: ") + cudaGetErrorString(e); return false; }
+        return true;
+    }
+
+    bool restore_slot(int k, int pos, const uint8_t* host, cudaStream_t s, std::string& err) override {
+        if (!slot_ckpt_bytes() || k < 0 || k >= S_) { err = "restore_slot: no such slot"; return false; }
+        cudaDeviceSynchronize();
+        const int lo = k * nl_ * T_;
+        for (int il = 0; il < nl_; ++il) {
+            const int i = lo + il;
+            if (gdn_[i].st.S) {
+                cudaMemcpyAsync(gdn_[i].st.S, host, gdn_state_bytes(gs_), cudaMemcpyHostToDevice, s);
+                host += gdn_state_bytes(gs_);
+                cudaMemcpyAsync(gdn_[i].st.hist, host, gdn_hist_bytes(gs_), cudaMemcpyHostToDevice, s);
+                host += gdn_hist_bytes(gs_);
+                gdn_[i].pending = false;
+                gdn_[i].vb.n = 0;
+            } else {
+                if (!attn_ckpt_restore(as_, attn_[i].st, pos, host, s, err)) return false;
+                host += attn_ckpt_bytes(as_);
+                attn_[i].pending = false;
+                attn_[i].vb.n = 0;
+            }
+            pos_[i] = pos;
+        }
+        if (k == 0) verify_mode_ = false;
+        const cudaError_t e = cudaStreamSynchronize(s);
+        if (e != cudaSuccess) { err = std::string("restore_slot: ") + cudaGetErrorString(e); return false; }
+        return true;
+    }
     bool ensure_ctx(int cells, std::string& err) override { KvElastic* k = slot_ < static_cast<int>(kes_.size()) ? kes_[slot_] : nullptr; return !k || k->ensure(cells, err); }   // the current slot's pools
 
 private:

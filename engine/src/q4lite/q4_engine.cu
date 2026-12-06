@@ -315,6 +315,63 @@ bool Q4Engine::init(GpuModel& model, const EngineOptions& o, strata::kernels::Pl
 
 int Q4Engine::slots() const { return p_ ? p_->nslots : 1; }
 size_t Q4Engine::state_bytes() const { return p_ && p_->mix ? p_->mix->state_bytes() : 0; }
+
+// ---- Q4-CKPT (story-engine fork): [header: magic, pos, ple_ctx[2]][PLE conv history][the mixers' slot state]
+namespace {
+constexpr int32_t kCkptMagic = 0x51344b43;   // "CK4Q"
+size_t ple_hist_bytes(const Q4Cfg& c) { return sizeof(float) * c.hcD() * (c.ple_conv_k - 1) * c.ngram; }
+}  // namespace
+
+size_t Q4Engine::ckpt_bytes() const {
+    if (!p_ || !p_->mix || !m_) return 0;
+    const size_t mix = p_->mix->slot_ckpt_bytes();
+    return mix ? 16 + (p_->ple_hist ? ple_hist_bytes(m_->cfg) : 0) + mix : 0;
+}
+
+bool Q4Engine::ckpt_save(std::vector<uint8_t>& out, std::string& err) {
+    Impl& I = *p_;
+    const size_t n = ckpt_bytes();
+    if (!n) { err = "ckpt_save: not supported by this engine"; return false; }
+    if (I.spec_open) { err = "ckpt_save: a speculative window is open"; return false; }
+    if (pos_ < 1) { err = "ckpt_save: an empty context"; return false; }
+    out.resize(n);
+    const int32_t head[4] = {kCkptMagic, pos_, I.ple_ctx[0], I.ple_ctx[1]};
+    std::memcpy(out.data(), head, sizeof head);
+    uint8_t* p = out.data() + 16;
+    if (!cu_ok(cudaStreamSynchronize(I.s), "ckpt_save", err)) return false;
+    if (I.ple_hist) {
+        if (!cu_ok(cudaMemcpyAsync(p, I.ple_hist, ple_hist_bytes(m_->cfg), cudaMemcpyDeviceToHost, I.s), "ckpt_save: PLE history", err)) return false;
+        p += ple_hist_bytes(m_->cfg);
+    }
+    if (!I.mix->save_slot(I.cur, pos_, p, I.s, err)) return false;
+    return cu_ok(cudaStreamSynchronize(I.s), "ckpt_save", err);
+}
+
+bool Q4Engine::ckpt_restore(const std::vector<uint8_t>& in, std::string& err) {
+    Impl& I = *p_;
+    const size_t n = ckpt_bytes();
+    if (!n || in.size() != n) { err = "ckpt_restore: not a checkpoint of this engine"; return false; }
+    if (I.spec_open) { err = "ckpt_restore: a speculative window is open"; return false; }
+    int32_t head[4];
+    std::memcpy(head, in.data(), sizeof head);
+    if (head[0] != kCkptMagic || head[1] < 1 || head[1] >= opt.max_ctx) { err = "ckpt_restore: a damaged checkpoint"; return false; }
+    const uint8_t* p = in.data() + 16;
+    if (!cu_ok(cudaStreamSynchronize(I.s), "ckpt_restore", err)) return false;
+    if (I.ple_hist) {
+        if (!cu_ok(cudaMemcpyAsync(I.ple_hist, p, ple_hist_bytes(m_->cfg), cudaMemcpyHostToDevice, I.s), "ckpt_restore: PLE history", err)) return false;
+        p += ple_hist_bytes(m_->cfg);
+    }
+    if (!I.mix->restore_slot(I.cur, head[1], p, I.s, err)) return false;
+    if (!cu_ok(cudaStreamSynchronize(I.s), "ckpt_restore", err)) return false;
+    pos_ = head[1];
+    I.ple_ctx[0] = head[2];
+    I.ple_ctx[1] = head[3];
+    if (static_cast<int>(I.ids_hist.size()) > pos_) I.ids_hist.resize(static_cast<size_t>(pos_));
+    I.pre_valid = false;
+    I.hint.clear();
+    I.gdn_pos_dirty = true;   // the GDN host trackers follow pos() at the next forward
+    return true;
+}
 int Q4Engine::slot() const { return p_ ? p_->cur : 0; }
 int Q4Engine::slot_pos(int k) const { return !p_ || k < 0 || k >= p_->nslots ? 0 : (k == p_->cur ? pos_ : p_->slots[k].pos); }
 

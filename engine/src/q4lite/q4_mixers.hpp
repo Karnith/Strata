@@ -30,6 +30,12 @@ public:
     virtual void checkpoint() {}                                    // snapshot of the state before a verify batch
     virtual bool rollback(int pos0, int n_keep, std::string&) { (void)pos0; (void)n_keep; return false; }
     virtual size_t state_bytes() const { return 0; }
+    // Q4-CKPT (story-engine fork, q4_ckpt.hpp): the carried state of batch slot k at its position `pos` (the GDN layers' recurrent state and conv history, the
+    // attention layers' indexer state; no KV cell) into / out of host memory of slot_ckpt_bytes().  restore_slot also puts every layer of the slot at `pos`.
+    // 0 bytes = not supported (the Loop's extra passes).  Never during a pending verify window.
+    virtual size_t slot_ckpt_bytes() const { return 0; }
+    virtual bool save_slot(int k, int pos, uint8_t* host, cudaStream_t s, std::string& err) { (void)k; (void)pos; (void)host; (void)s; err = "slot checkpoints: not supported"; return false; }
+    virtual bool restore_slot(int k, int pos, const uint8_t* host, cudaStream_t s, std::string& err) { (void)k; (void)pos; (void)host; (void)s; err = "slot checkpoints: not supported"; return false; }
     // ---- batch slots (--parallel N, EngineOptions::slots): independent sequences, each with its own GDN / conv / KV state.  set_slot(k) picks the slot every later call (gdn, attn, graph /
     // window calls, ensure_ctx) works on; reset_slot(k) empties one slot (reset() empties all).  gdn_batch / attn_batch run ONE decode token of each of B rows from different slots:
     // row r of x / xr / y is slot slots[r] at position pos[r]; the projections run once over the rows, the recurrences per slot.  Speculative windows (MTP) exist for slot 0 only.

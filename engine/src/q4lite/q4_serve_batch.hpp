@@ -17,6 +17,7 @@
 #pragma once
 
 #include "q4_batch.hpp"
+#include "q4_ckpt.hpp"
 #include "q4_serve.hpp"
 
 #include <functional>
@@ -49,6 +50,11 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
     };
     std::vector<Sl> sl(S);
     std::deque<int> adm;            // slots being read, oldest first
+    // Q4-CKPT (story-engine fork, q4_ckpt.hpp): each slot's checkpoints and the marks of the prompt it reads; off (and untouched) without --slot-ckpt
+    std::vector<SlotCkpts> ck(S);
+    std::vector<CkptMarks> mk(S);
+    uint64_t tick = 0;
+    for (SlotCkpts& c : ck) c.set_cap(cfg.slot_ckpt);
     LineInput in;
     in.start();
     std::string line, err;
@@ -76,7 +82,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         for (int t : q.ids) if (t < 0 || t >= V) { proto("ERR token id out of range (vocab %d)", V); return 0; }
         Sl& s = sl[0];
         E.select_slot(0);
-        { bool mf = false; if (mm_table_for(E, mm_req, mp, mm_dirty, err, mf)) { s.tok.clear(); s.fed = 0; } if (mf) { proto("ERR image: %s", err.c_str()); return 1; } }
+        { bool mf = false; if (mm_table_for(E, mm_req, mp, mm_dirty, err, mf)) { s.tok.clear(); s.fed = 0; ck[0].clear(); } if (mf) { proto("ERR image: %s", err.c_str()); return 1; } }
         std::mt19937_64 rng(q.seed ? q.seed : std::random_device{}());
         const int limit = std::min(q.max_new, std::max(0, max_ctx - T0 - 1));
         int common = 0;
@@ -86,7 +92,10 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         }
         int start = 0;
         if (!mm_req && s.fed > 0 && E.pos() == s.fed && common >= s.fed && s.fed < T0) start = s.fed;
+        if (start == 0 && !mm_req && (start = ckpt_resume(E, ck[0], 0, common, T0, ++tick)) > 0) s.fed = start;   // Q4-CKPT
         if (start == 0) { E.reset(); s.fed = 0; }
+        ck[0].keep_upto(start);
+        const CkptMarks km = ck[0].on() && !mm_req ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt) : CkptMarks{};
         if (spec) spec->resume_at(start);
         s.tok.assign(q.ids.begin(), q.ids.end());
         if (start > 0) proto("RESUME %d", start);
@@ -109,6 +118,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             s.fed = done;
             const double ms = (now_s() - t0) * 1000.0;
             proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
+            if (!last && ck[0].on() && ckpt_due(km, start, done, std::min(cfg.chunk, T0 - done))) ck[0].save(E, ++tick, 0);   // Q4-CKPT
             if (!last && in.stop.load()) { cancelled = true; break; }
         }
         const double prompt_ms = (now_s() - t0) * 1000.0;
@@ -157,7 +167,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             s.fed = E.pos();
         }
         const double decode_ms = (now_s() - t1) * 1000.0;
-        if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.reset(); if (spec) spec->reset(); }
+        if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.reset(); if (spec) spec->reset(); ck[0].clear(); }
         proto("STAT prefetch_hit=0 h2d_mb_per_tok=%.2f ssd_mb_per_tok=0 decode_tps=%.2f prefill_tps=%.1f", cfg.h2d_mb_per_tok, made > 1 ? (made - 1) / std::max(1e-9, decode_ms / 1000.0) : 0.0,
               T0 - start > 0 ? (T0 - start) / std::max(1e-9, prompt_ms / 1000.0) : 0.0);
         proto("DONE %d %d %.1f %.1f %s 0 0 %d 0 0", made, T0, prompt_ms, decode_ms, finish, start);
@@ -182,7 +192,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             const MmPrompt none;
             mm_table_for(E, false, none, mm_dirty, e2, mf);
             if (mf) { proto("ERR image: %s", e2.c_str()); return; }
-            sl[0].tok.clear(); sl[0].fed = 0; sl[0].colg_ok = false;
+            sl[0].tok.clear(); sl[0].fed = 0; sl[0].colg_ok = false; ck[0].clear();
         }
         const int T0 = static_cast<int>(q.ids.size());
         if (T0 == 0) { proto("ERR empty prompt"); return; }
@@ -226,7 +236,10 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         int start = 0;
         if (s.fed > 0 && E.slot_pos(k) == s.fed && common >= s.fed && s.fed < T0) start = s.fed;
         E.select_slot(k);
+        if (start == 0 && (start = ckpt_resume(E, ck[k], k, common, T0, ++tick)) > 0) s.fed = start;   // Q4-CKPT
         if (start == 0) { E.reset(); s.fed = 0; }
+        ck[k].keep_upto(start);
+        mk[k] = ck[k].on() ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt) : CkptMarks{};
         if (k == 0 && spec) spec->reset();   // slot 0 is about to move without the drafter
         s.tok.assign(q.ids.begin(), q.ids.end());
         s.start = start;
@@ -267,7 +280,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             else if (in.stop.load()) finish = "cancel";
             else { goes_on = true; s.pending = next; }
         }
-        if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.select_slot(k); E.reset(); }
+        if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.select_slot(k); E.reset(); ck[k].clear(); }
         proto("STAT prefetch_hit=0 h2d_mb_per_tok=%.2f ssd_mb_per_tok=0 decode_tps=0.00 prefill_tps=%.1f", cfg.h2d_mb_per_tok,
               s.T0 - s.start > 0 ? (s.T0 - s.start) / std::max(1e-9, s.prompt_ms / 1000.0) : 0.0);
         proto("DONE %d %d %.1f 0.0 %s 0 0 %d 0 0", made, s.T0, s.prompt_ms, finish, s.start);
@@ -280,7 +293,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
     auto end_slot = [&](int k, const char* finish) {
         Sl& s = sl[k];
         proto("BDONE %d %d %s %.1f", k, s.made, finish, (now_s() - s.t_dec0) * 1000.0);
-        if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.select_slot(k); E.reset(); }
+        if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.select_slot(k); E.reset(); ck[k].clear(); }
         s.st = St::Idle;
     };
 
@@ -338,7 +351,9 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             for (int k : order) {
                 const Sl& s = sl[k];
                 const int share = std::max(1, left / cnt--);
-                const int take = std::min(std::min(s.goal - s.done, share), left);
+                int take = std::min(std::min(s.goal - s.done, share), left);
+                if (ck[k].on())   // Q4-CKPT: this read's rows are split by share already; a segment also ends at a mark, where its checkpoint is taken
+                    for (int m : mk[k].m) if (m > s.done && m < s.done + take) take = m - s.done;
                 if (take < 1) continue;
                 left -= take;
                 jk.push_back(k);
@@ -358,6 +373,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
                 s.fed = s.done;
                 const float* row = jw[j] ? jl.data() + static_cast<size_t>(lr++) * V : nullptr;
                 if (s.co) {
+                    if (!jw[j] && ck[k].on() && ckpt_due(mk[k], s.start, s.done, 0) && E.select_slot(k)) ck[k].save(E, ++tick, k);   // Q4-CKPT
                     if (!jw[j]) continue;
                     s.colg.assign(row, row + V);
                     s.colg_ok = true;
@@ -370,6 +386,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
                 }
                 s.prompt_ms = (tnow - s.t_prompt0) * 1000.0;
                 proto("PP %d %d %.0f %.1f", s.done, s.T0, s.prompt_ms, (s.done - s.start) / std::max(1e-9, s.prompt_ms / 1000.0));
+                if (!jw[j] && ck[k].on() && ckpt_due(mk[k], s.start, s.done, 0) && E.select_slot(k)) ck[k].save(E, ++tick, k);   // Q4-CKPT
                 if (jw[j]) { s.lg.assign(row, row + V); finish_admission(k, false); }
                 else if (s.stop_req) finish_admission(k, true);
                 else if (in.stop.load() && !stopped) { stopped = true; finish_admission(k, true); }   // STOP ends the oldest prompt still being read
@@ -388,6 +405,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             s.fed = s.done;
             s.prompt_ms = (now_s() - s.t_prompt0) * 1000.0;
             proto("PP %d %d %.0f %.1f", s.done, s.T0, s.prompt_ms, (s.done - s.start) / std::max(1e-9, s.prompt_ms / 1000.0));
+            if (!last && ck[k].on() && ckpt_due(mk[k], s.start, s.done, std::min(cfg.chunk, s.T0 - s.done))) ck[k].save(E, ++tick, k);   // Q4-CKPT
             if (last) finish_admission(k, false);
             else if (in.stop.load() || s.stop_req) { in.stop.store(false); finish_admission(k, true); }
         }

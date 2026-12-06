@@ -20,6 +20,7 @@
 // last token that was never fed) continues from there; anything else resets (the recurrent state cannot be rewound).  RESUME n says how many prompt tokens were not read again.
 #pragma once
 
+#include "q4_ckpt.hpp"
 #include "q4_engine.hpp"
 #include "q4_mtp.hpp"
 #include "q4_vision.hpp"
@@ -59,6 +60,8 @@ struct ServeCfg {
     int slots = 1;                                    // --parallel N: batch slots (q4_serve_batch.hpp); 1 = the single-request loop below
     LookupCfg lookup;                                 // host draft sources (--lookup / --num-draft); off by default
     Q4Vision* vision = nullptr;                       // --vision: the picture reader (header checked, weights on the card at the first picture); null = pictures are off (ERR image)
+    int slot_ckpt = 0;                                // Q4-CKPT (story-engine fork, q4_ckpt.hpp): checkpoints kept per slot (--slot-ckpt / STRATA_Q4_SLOT_CKPT); 0 = off
+    int turn_tok = 248045;                            // the token that opens a chat turn (<|im_start|>): the turn checkpoints' mark (--turn-token)
 };
 
 namespace serve_detail {
@@ -145,6 +148,8 @@ struct GenReq {
     bool has_image = false;
     std::vector<std::string> images;   // image=<path> keys (percent-decoded), in prompt order
     int loop_passes = 0;       // GEN loop_passes=N (0: not given)
+    int pin = -1;              // Q4-CKPT: pin=N, a checkpoint at the first N tokens (strata_prefix); taken only with --slot-ckpt
+    bool ckpt = true;          // Q4-CKPT: ckpt=0, no turn checkpoint for this prompt (strata_checkpoint: false)
     std::vector<int> ids;
     bool has_penalty() const { return pen_repeat != 1.0f || pen_freq != 0.0f || pen_present != 0.0f; }
 };
@@ -205,6 +210,8 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
         else if (key == "penalty_last_n") r.pen_last_n = static_cast<int>(d);
         else if (key == "pen_from") r.pen_from = static_cast<int>(d);
         else if (key == "loop_passes") r.loop_passes = static_cast<int>(d);
+        else if (key == "pin") r.pin = static_cast<int>(d);            // Q4-CKPT (ignored without --slot-ckpt)
+        else if (key == "ckpt") r.ckpt = d != 0.0;
         else if (key == "loop_cd_omega" || key == "loop_cd_thinking") continue;   // the owner's Loop has its own </think> gate: nothing to set per request
         else if (key == "thinking" || key == "pcie_frac" || key == "spec_min_p" || key == "prefill_pipe") continue;   // not ours (the template is Python-side) / tuning keys of other engines
         else {
@@ -353,6 +360,9 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
     std::vector<int> cnt;
     std::unique_ptr<SpecDecoder> spec;
     if (cfg.mtp) spec.reset(new SpecDecoder(E, *cfg.mtp, cfg.spec_k));
+    SlotCkpts ck;                 // Q4-CKPT (story-engine fork, q4_ckpt.hpp): off without --slot-ckpt, and with the Loop
+    ck.set_cap(cfg.loop_passes >= 2 ? 0 : cfg.slot_ckpt);
+    uint64_t tick = 0;
     if (spec && cfg.lookup.enabled()) {
         spec->set_lookup(cfg.lookup, static_cast<size_t>(max_ctx) + 4096);
         std::string werr;
@@ -395,7 +405,7 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
         const int limit = std::min(q.max_new, std::max(0, room));
         const double t_req = now_s();
         // ---- the M-RoPE table: a picture request has its own; the first text request after one puts the identity back and starts from an empty context (the resident cells were rotated by the picture's positions)
-        { bool mf = false; if (mm_table_for(E, mm_req, mp, mm_dirty, err, mf)) { tok.clear(); fed = 0; } if (mf) { proto("ERR image: %s", err.c_str()); return 1; } }
+        { bool mf = false; if (mm_table_for(E, mm_req, mp, mm_dirty, err, mf)) { tok.clear(); fed = 0; ck.clear(); } if (mf) { proto("ERR image: %s", err.c_str()); return 1; } }
         // ---- prefix reuse
         int common = 0;
         {
@@ -405,10 +415,13 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
         int start = 0;
         if (!mm_req && fed > 0 && E.pos() == fed && common >= fed && fed < T0) start = fed;   // the resident state is a prefix of this prompt (never for a picture request)
         if (start > 0 && bypass != res_bypass) start = 0;
+        if (start == 0 && !mm_req && (start = ckpt_resume(E, ck, 0, common, T0, ++tick)) > 0) fed = start;   // Q4-CKPT
         if (start == 0) {
             E.reset();
             fed = 0;
         }
+        ck.keep_upto(start);
+        const CkptMarks km = ck.on() && !mm_req ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt) : CkptMarks{};
         if (cfg.loop_passes >= 2) { E.set_loop_bypass(bypass); res_bypass = bypass; }
         if (spec) spec->resume_at(start);   // keeps the drafter only when it covers exactly the resident positions
         tok.assign(q.ids.begin(), q.ids.end());
@@ -441,6 +454,7 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
             fed = done;
             const double ms = (now_s() - t0) * 1000.0;
             proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
+            if (!last && ck.on() && ckpt_due(km, start, done, std::min(cfg.chunk, T0 - done))) ck.save(E, ++tick, 0);   // Q4-CKPT
             if (!last && in.stop.load()) { cancelled = true; break; }
         }
         const double prompt_ms = (now_s() - t0) * 1000.0;
@@ -505,7 +519,7 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
             fed = E.pos();
         }
         const double decode_ms = (now_s() - t1) * 1000.0;
-        if (std::string(finish) == "nonfinite") { tok.clear(); fed = 0; E.reset(); if (spec) spec->reset(); }   // drop the cached state: the next request reads its prompt from the start
+        if (std::string(finish) == "nonfinite") { tok.clear(); fed = 0; E.reset(); if (spec) spec->reset(); ck.clear(); }   // drop the cached state: the next request reads its prompt from the start
         if (have_stats && sstats.rounds > 0)   // spec rounds of this request: tokens kept, window widths, tokens that came from host drafts ("forced"), per source rounds / drafted / accepted
             proto("SPEC rounds=%ld tokens=%ld width=%ld forced=%ld ext_rounds=%ld ext_drafted=%ld mtp_rounds=%ld mtp_drafted=%ld mtp_accepted=%ld lk_rounds=%ld lk_drafted=%ld lk_accepted=%ld num_rounds=%ld num_drafted=%ld num_accepted=%ld verify_ms=%.1f",
                   sstats.rounds, sstats.tokens, sstats.width_sum, sstats.ext_accepted, sstats.ext_rounds, sstats.ext_drafted, sstats.src_rounds[0], sstats.src_drafted[0], sstats.src_accepted[0],

@@ -70,6 +70,13 @@ struct KvPoolSpec { uint64_t per_cell = 0, full = 0; };
 int attn_kv_pool_specs(const AttnShape& s, int max_ctx, KvPoolSpec out[4]);   // the count, in the order attn_state_assign_ext takes the pools
 bool attn_state_assign_ext(const AttnShape& s, int max_ctx, void* base, uint8_t* const* pools, int n_pools, AttnState& out);
 void attn_state_reset(const AttnShape& s, const AttnState& st, cudaStream_t stream);
+// Q4-CKPT (story-engine fork, q4_ckpt.hpp): the indexer state of one attention layer at position `pos` (>= 1) of its sequence, into / out of host memory of
+// attn_ckpt_bytes: the raw tail, the spare, the last block's position and the pooled row of the block `pos` is in.  Restore also clears the pooled rows above
+// that block, as reset left them.  The KV cells need nothing: the cells below `pos` still hold the checkpoint's tokens and the ones above are written before
+// they are read.  Both synchronise `stream`.
+size_t attn_ckpt_bytes(const AttnShape& s);
+bool attn_ckpt_save(const AttnShape& s, const AttnState& st, int pos, void* host, cudaStream_t stream, std::string& err);
+bool attn_ckpt_restore(const AttnShape& s, const AttnState& st, int pos, const void* host, cudaStream_t stream, std::string& err);
 
 // per-call scratch for up to max_n tokens
 struct AttnScratch {

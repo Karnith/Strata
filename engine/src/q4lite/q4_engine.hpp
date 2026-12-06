@@ -81,6 +81,12 @@ public:
     int slot() const;
     bool select_slot(int k);
     int slot_pos(int k) const;
+    // ---- Q4-CKPT (story-engine fork, q4_ckpt.hpp): the CURRENT slot's carried state at pos() (position, PLE context and conv history, the mixers' slot state)
+    // into host memory, and back.  The KV cells below the position must still hold the checkpoint's tokens: the caller drops a checkpoint once its slot is fed
+    // again from below it.  ckpt_bytes() == 0: not supported (the Loop).  Never while a speculative window is open.
+    size_t ckpt_bytes() const;
+    bool ckpt_save(std::vector<uint8_t>& out, std::string& err);
+    bool ckpt_restore(const std::vector<uint8_t>& in, std::string& err);
     // one decode step of B sequences: row r = ids[r] in slot slots[r] (distinct) at that slot's next position; logits [B][V] and / or the greedy token of each row
     bool forward_batch(const int* slots, const int* ids, int B, std::vector<float>* logits, std::string& err, int* argmax_out = nullptr);
     // the joint read of several prompts: segment j = lens[j] consecutive tokens of slot slots[j] (distinct) from that slot's position (ids = the segments one after the other, at most max_tokens in all);

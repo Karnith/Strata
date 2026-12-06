@@ -73,9 +73,14 @@ services:
       # - conversation-cache-mib: the Qwen4 engine accepts it and ignores it (it cannot set a conversation aside).
       # - resident-experts and STRATA_ROUTE_TAIL_SKIP: Flash-Next engine settings; the released Qwen4 engine stops with
       #   exit 2 on a flag it does not know.
-      # strata_prefix / strata_checkpoint are not passed to this engine (terminal/serve/server.py, sampling_keys):
-      # a slot reuses its cache only when the new prompt extends what the slot already holds.
+      # strata_prefix / strata_checkpoint reach this engine only with the fork's slot checkpoints on (below). Without
+      # them a slot reuses its cache only when the new prompt extends what the slot already holds.
       #STRATA_SET: ""
+      # The fork's slot checkpoints on Qwen4 (docs/STORY_ENGINE_PLAN.md, phase 4): checkpoints kept per slot, about
+      # 63 MiB each in RAM. 0 = off (the engine as published). With them on, a prompt that shares its start with an
+      # earlier one reads on from the last checkpoint below the shared part; strata_prefix pins one at the prefix's end
+      # and strata_checkpoint false skips the turn checkpoints. From the shell: STRATA_Q4_SLOT_CKPT=3 docker-compose ... up -d
+      STRATA_Q4_SLOT_CKPT: "${STRATA_Q4_SLOT_CKPT:-0}"
       API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
       NVIDIA_VISIBLE_DEVICES: 0
       NVIDIA_DRIVER_CAPABILITIES: compute,utility

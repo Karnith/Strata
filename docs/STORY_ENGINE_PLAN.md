@@ -54,13 +54,28 @@ changes-and-feelings call 11,100 on average and 16,000 at most; the kept notes u
 
 1. Start the Qwen4 container (`docker-compose.qwen4.yml`) and confirm Balanced runs with 3 slots.
 2. A Qwen4 profile for storyaiapp, `profiles/strata-qwen4/`: a copy of `strata-qwen` with Qwen4's model name and
-   `[checks] way = "structured"` until phase 3, so no call is refused. This is the only change to storyaiapp
-   (your rule: a new profile, no code). It is chosen with the environment, no file of storyaiapp's edited:
-   `STORYAI_PROFILE` (the profile folder), `STORYAI_MODEL_URL` (port 8090), `STORYAI_MODEL_NAME` (must equal the
-   profile's `model`, or the profile is refused) and `STORYAI_MODEL_KEY`.
+   `[checks] way = "structured"` until phase 3, so no call is refused, and `[provider.sessions]` (phase 1b). It is
+   chosen with the environment: `STORYAI_PROFILE` (the profile folder), `STORYAI_MODEL_URL`
+   (`http://10.89.4.1:8090/v1`), `STORYAI_MODEL_NAME` (`qwen4-35b-a3b-balanced`; it must equal the profile's
+   `model`, or the profile is refused) and `STORYAI_MODEL_KEY` (the same key as strata_latest's).
 3. Run R-027's replay (turns 60 to 69 of the board's play) on Qwen4 and record, per call: time to the first
    word, cached tokens (`usage.prompt_tokens_details.cached_tokens`), time waiting for a slot, failures; and per
    turn: the turn's time and slips. These are the numbers every later phase is compared with.
+
+Measured so far (2026-12-05, RTX 4090, from WSL, one token out, thinking off, a new prompt each time):
+
+| Server | Prompt | Read in | Tokens/s |
+|---|---|---|---|
+| Qwen4 Balanced, 3 slots, chunk 256 | 16,820 | 5.8 s | 2,890 |
+| Qwen4 Balanced, 3 slots, chunk 256 | 25,427 / 25,423 | 9.1 / 10.1 s | 2,790 / 2,510 |
+| Qwen4 Balanced, 3 slots, chunk 256 | 41,846 | 18.2 s | 2,300 |
+| Flash-Next IQ3_XXS, 2 slots (strata_latest's log, its own progress lines) | 21,196 to 23,493 | 15 to 21 s | 1,100 to 1,450 |
+| Flash-Next, the same, cache reused | 21,544 (31 new) | about 2 s | |
+
+Qwen4 reads a cold prompt about twice as fast; Flash-Next's lead is that it seldom reads one cold. The engine chose
+the 256-token chunk itself (the model does not leave 1.5 GB of the card free; a bigger chunk costs experts on the
+card). Upstream measured 1,024 at about 45 % faster reading on a 4090; `--chunk` sets it. Try 512 and 1,024 here,
+against answer speed.
 
 ### Phase 1: slot choice (server only)
 
@@ -102,33 +117,76 @@ fields for clients that can send them. storyaiapp now sends one (see 1b), so it 
   `layout.story_messages`), `narrator`, and `side` for the rest (the default; the cast thinks beside her mind, so it
   can't share her slot). Strata 0.2.28 reads only the request keys it knows, so until this phase the field does
   nothing. Calls outside any playthrough (the `storyai` command's tools) send the group alone.
-- **Reservation:** a slot that holds a session is not given to a request of another session while any other slot
-  is free. A reservation ends after an idle time (a server setting), or when every other slot is busy (the one
-  used longest ago goes first). At least one slot always stays open to anyone.
-- **The session's slot is busy** (its own earlier request still running): wait for it up to a short limit, then
-  take another free slot. The answer is the same either way; only the cache is lost.
-- **`strata_slot`** (a number): go to that slot, waiting for it. Outside `0` to `slots - 1`: a 400.
-- **No field:** `pick_slot` exactly as upstream.
-- **Seen in `/slots` and `/metrics`:** each slot's session and when it was last used.
-- **Where it hooks in:** `pick_slot` and its callers in `terminal/serve/server.py` (five places, including the
-  path that reads several waiting prompts together). The session table goes in a new module.
-- **Tests:** beside upstream's slot tests (`terminal/serve/test_slot_alloc.py`), with a fake engine. One test
-  shows that with the setting off and no field the choices are exactly upstream's.
-- **Measured:** phase 0's replay again. Expected: the cold reads of problem 1 gone, and on Qwen4 the cached
-  tokens per call far higher.
+- **Built (2026-12-05): `strata_session`.** `terminal/serve/slot_sessions.py`, hooked into `pick_slot` and its five
+  callers in `server.py`; tests in `terminal/serve/test_slot_sessions.py`. The rules:
+  - A session's slot is free: its request takes it. Its slot is busy (its own earlier request still runs): it waits
+    up to `STRATA_SESSION_WAIT_S` (5 s), then takes another slot, and the session moves there.
+  - A request of a new session, or of none: a free slot no live session holds, chosen as upstream chooses. When
+    every free slot is held, the one whose session was used longest ago, and that session loses it. (The plan had
+    "at least one slot always open": dropped, since storyaiapp's three groups fill three slots and a request of no
+    session can still take the oldest.)
+  - A session is live while its slot is busy or was used in the last `STRATA_SESSION_IDLE_S` (900 s).
+  - A bad name (not 1 to 128 visible ASCII characters) is a 400 before anything is sent, on all three APIs.
+  - Until a request names a session, nothing changes: the choice is upstream's (a test compares 3,000 random steps).
+  - `/metrics` shows each slot's session once sessions are on. The log says when a session gets or changes its slot.
+  - Not covered: Inkling-2-Mini's own solo route.
+- **On Qwen4 the single request is slot 0.** `strata-q4-lite` runs a request that is alone as `GEN` on slot 0's
+  conversation, the only place its MTP drafter works. Two things follow, both handled when sessions are on:
+  - A request alone goes the solo way only when slot 0 is a slot it may take. A session living in slot 1 or 2 is
+    read there by `BGEN` instead of overwriting slot 0. The price: no MTP drafts in slots 1 and 2.
+  - Upstream does not record what a solo request leaves in slot 0 on this engine (only on Inkling), so after every
+    solo request the server's idea of slot 0 is wrong. The fork records it, as for Inkling. (An upstream bug on
+    Qwen4 with `--parallel`; worth reporting.)
+- **Checked on the container (2026-12-05, Balanced, 3 slots, from WSL):** a bad name got a 400; story, side and
+  narrator took slots 0, 1 and 2, side and narrator read in their own slots; story came back to slot 0; a request of
+  no session with all three held took the oldest session's slot (side's); a second playthrough's story took a free
+  slot and left the first's alone; two requests of one session at once: the second waited 5 s for the slot, then
+  moved. A 1,492-token answer in slot 2 (no drafts) took about 15 s, about 100 tokens/s, against 160 to 190 on the
+  solo path earlier (rough: the two requests overlapped for part of it).
+- **What it does not do yet on Qwen4: reuse.** The engine reuses a slot only for a prompt that extends what it holds
+  (the prompt and its answer). storyaiapp's next call never does: its prompts are the story so far plus a new
+  question, not the last answer. So on Qwen4 the sessions keep each kind of call in its slot, ready for phase 4's
+  checkpoints, but they read no fewer tokens until then. On Flash-Next they would help at once (prefix pin, turn
+  checkpoints and the conversation cache).
+- **`strata_slot`** (a number, go to that slot): not built. Only needed if a session must own slot 0 (the drafter)
+  on Qwen4; phase 0 shows whether that matters.
+- **Measured next:** phase 0's replay with and without sessions.
 
 ### Phase 2: Qwen4's engine built from source
 
 Needed before any engine change (phases 3 and 4).
 
-- Add a Qwen4 stage to `tools/docker/Dockerfile.src`, following upstream's release script
-  (`SHAPE=q4_lite tools/packaging/build_cuda_linux.sh`): the `strata` program at the `q4_lite` geometry, the
-  `strata-q4-lite` program from `engine/src/q4lite`, packaged with `tools/packaging/package_engine.py`. Built for
-  the RTX 4090 only (`89`) to keep the build short.
-- Check that Strata accepts a locally built, unsigned Qwen4 engine (it already accepts the source build's other
-  shape engines), and that nothing replaces it from upstream's update feed.
-- **Measured:** the same replay on our build and on the published 0.1.75.1 engine, the same day. They should
-  match before anything is changed.
+- **Built (2026-12-05).** Only `strata-q4-lite` is compiled; the changes of phases 3 and 4 are all in it. The
+  package's other programs (`strata` at the `q4_lite` geometry, `strata-vision`) and its CUDA libraries are the
+  published 0.1.75.1 package's, copied.
+  - `docker/local/Containerfile.q4build`: the compiler, CUDA 13.0 on Ubuntu 24.04, as the published package was
+    built (`localhost/strata-q4build:cuda13.0`).
+  - `docker/local/build-q4lite.sh`: the release script's configure arguments for `engine/src/q4lite`
+    (`SHAPE=q4_lite tools/packaging/build_cuda_linux.sh`), for the RTX 4090 only (`ARCH=89`). `engine/` is mounted
+    read-only, the build folder is the volume `strata-q4lite-build`, so a rebuild compiles only what changed. The
+    first build took 107 s (12 jobs). The program lands in `build-q4lite-fork/`.
+  - `docker/local/install_q4lite_local.py`, run by `Containerfile.qwen4`: a package
+    `0.1.75.2-linux-x86_64-cuda-cuda13-local` beside the published one, every file's SHA-256 in its manifest,
+    `"local": true`, no signature, as `strata components add-build` makes one for the Strata engine. Strata never
+    picks a local package by itself; the shape's pin (`shapes/q4_lite/.updates/state.json`) chooses it. The
+    published package stays in the image. The update feed cannot replace it: the pin wins, and the feed's 0.1.75.1
+    is older than 0.1.75.2.
+  - The image before this step is `localhost/strata-qwen4:0.2.28-fork-1b`.
+- **Measured (2026-12-05, RTX 4090, Balanced, 3 slots, chunk 256, from WSL, fresh container each):** the same
+  script (`engine_compare.py`: four greedy answers alone, two at once, cold reads, an 800-token count), twice on
+  each engine.
+
+  | Engine | Greedy answers (6) | Cold read, 16,800 tokens | Counting, 800 tokens out |
+  |---|---|---|---|
+  | Published 0.1.75.1 | the same in both runs | 3,160 to 3,285 tokens/s | 235 to 248 tokens/s |
+  | Built here, 0.1.75.2 | the published engine's, token for token | 3,190 to 3,280 tokens/s | 231 to 247 tokens/s |
+
+  Also seen: greedy answers differ between the single path (MTP drafts) and the slot path (no drafts), on either
+  engine. Both are deterministic. So a request's exact words depend on which path it took, a reason to keep
+  "a hint, never state" in mind when comparing answers.
+- **Seen while measuring:** once `strata_session` has been used, a request without a session cannot take slot 0
+  while a live session holds it, so it runs in another slot without MTP: the count ran at about 100 tokens/s
+  instead of 240. That is by design for sessions, but a client that mixes session and no-session requests pays it.
 
 ### Phase 3: `logprobs` on Qwen4
 
@@ -145,18 +203,53 @@ Answers problem 6.
 
 Answers problems 3 and 5 on Qwen4, with no change to storyaiapp.
 
-- **Turn checkpoints, automatic:** like the Strata engine, Qwen4's engine saves each slot's state at the last
-  message boundary (`<|im_start|>`) of every prompt: the length of the attention cache (cut back later at no cost)
-  and a copy of the recurrent layers' state (about 108 MiB a slot, by Strata's own slot formula). A later request in
-  that slot that agrees up to that boundary starts there instead of from 0. The server's slot choice already assumes
-  this (`_slot_prefix`), so it becomes right for Qwen4 too, and storyaiapp's mind, kept notes and graph calls reuse
-  the story they share. The engine already saves and restores the recurrent state for MTP's rollback, so the parts
-  exist.
-- **`pin=N`, explicit:** the same save at token N, for a request that carries `strata_prefix`; `ckpt=0` skips the
-  save (`strata_checkpoint: false`). With sessions, every session keeps its own pin.
-- **Server:** sends `pin=` and `ckpt=0` to Qwen4's engine when the engine says it takes them, and counts a
-  turn-boundary match for Qwen4 again (undoing phase 1a's restriction).
-- **Measured:** the replay; cached tokens per call when the 20-turn window slides.
+- **Built (2026-12-05), off unless asked:** `STRATA_Q4_SLOT_CKPT=N` in the container (`docker-compose.qwen4.yml`,
+  from the shell: `STRATA_Q4_SLOT_CKPT=3 docker-compose -f docker-compose.qwen4.yml up -d`) or the engine's
+  `--slot-ckpt N`: each slot keeps up to N checkpoints. `engine/src/q4lite/q4_ckpt.hpp` has the rules; the copy is
+  `Q4Engine::ckpt_save` / `ckpt_restore` (`q4_engine.cu`), with the mixers' `save_slot` / `restore_slot`
+  (`q4_mixers_fn.cu`) and the attention indexer's part (`q4_attn.cu`).
+  - **What a checkpoint holds:** the recurrent state and conv history of the 30 GDN layers, the indexer state of the
+    10 attention layers (its raw tail, its spare, the last block's position and one pooled row), the PLE context and
+    history, the position. 63.1 MiB on Balanced, in RAM. The attention cache is not copied: the cells below the
+    position still hold its tokens, the ones above are written before they are read.
+  - **Where:** the last `<|im_start|>` of the prompt (the history before the new turn: the chat's next request) and the
+    one before it (where the last message begins: the same context with a new question, which is how storyaiapp's
+    calls differ), and `pin=N`. A first-turn mark, as upstream's engine has, is no use on Qwen4: its effort turn comes
+    first, a few tokens in.
+  - **Never by splitting a chunk:** the save is made at the end of the prompt chunk that reaches the mark, or the last
+    chunk end before it. So a prompt read cold is read in exactly the chunks it was read in before, and a read from a
+    checkpoint goes on in the same 256-token chunks a cold read would use: **the answer is the same as a cold read's,
+    token for token** (checked below). It costs up to 255 tokens read again. (A joint read of several prompts at once
+    is split by share already; there a segment also ends at a mark.)
+  - **Valid** while the cells below it hold its tokens: whenever a slot is read from a position, its checkpoints above
+    it are dropped; a reset drops them all; the least recently used makes room.
+  - **The engine says** `slot_ckpt=N` in its INFO line and writes one line per checkpoint saved, used or missed
+    (`q4-lite: slot 2: resumed from the checkpoint at 3072 (3174 tokens shared)`).
+- **Server:** `terminal/serve/slot_ckpt.py`. When INFO says `slot_ckpt`, `strata_prefix` goes to the engine as
+  `pin=N` and `"strata_checkpoint": false` as `ckpt=0` (no turn checkpoints for that prompt). The published engine
+  refuses both keys, so they go to no other engine. `_slot_prefix` already counts a turn-boundary match, so phase 1a's
+  restriction was not needed.
+- **Checked (2026-12-05, RTX 4090, Balanced, 3 slots, chunk 256, from WSL).** A chat sequence, greedy:
+  A = a 3,170-token system message and a question; B = A, its answer and a follow-up; C = the same system message and
+  another question; D = A again.
+
+  | Request | Prompt | Checkpoints off: cached, time | On (3 a slot): cached, time | Answer |
+  |---|---|---|---|---|
+  | A | 6,616 | 0, 3.32 s | 0, 3.08 s | the same |
+  | B (the chat's next turn) | 6,717 | 6,691, 0.62 s | 6,691, 0.61 s | the same |
+  | C (same context, new question) | 5,437 | 0, 2.66 s | 3,072, 1.59 s | the same |
+  | D (back to A) | 6,616 | 0, 2.83 s | 3,072, 1.96 s | the same |
+
+  B needs no checkpoint: a chat's next turn extends the last prompt and its answer, which the engine already reused.
+  The same sequence in slot 2 (a session, the slot path without drafts) resumed the same way with the cold answers;
+  two sessions at once kept their own checkpoints, with no error. `pin=`: a request pinning its 2,700-token system
+  message with `strata_checkpoint: false` left one checkpoint, at 2,560; the next request with that system message
+  read from there. With checkpoints off, the engine still answers as the published one, token for token (the phase 2
+  comparison, run again).
+- **Not checked:** the HIP build of `strata-q4-lite` (the same files compile for AMD through `hip_compat`; no AMD
+  card or ROCm here); `--parallel 1` (`q4_serve.hpp` has the same hooks, run by nobody yet); pictures (no checkpoint
+  is made or used for a request with pictures).
+- **Measured next:** the replay; cached tokens per call when the 20-turn window slides.
 
 ### Phase 5: priority
 
@@ -202,3 +295,9 @@ Problems 9 and 13 are watched, not built for. Phase 0 tells whether Qwen4 has th
   `llm-models` read-only; `strata-data` is never touched. `llm-models` was checked the same day, read-only: it holds
   model files only (Flash-Next IQ3_XXS with Strata's `.done` markers, Qwen3.8-27B and its picture reader, the acestep
   models with Hugging Face's cache locks, an empty `templates` folder), 106 GB.
+- **The fork's server in the Qwen4 container** (2026-12-05): `docker/local/Containerfile.qwen4` copies the changed
+  server files onto the published image (`localhost/strata-qwen4:0.2.28-fork`); the image's 49 server files were
+  checked to be this tree's (line endings aside) first. `localhost/strata-qwen4:0.2.28` is the way back.
+- **Reach it from WSL, not from Windows' `127.0.0.1`** (2026-12-05): through Podman's port forwarding on Windows,
+  an answer that is not streamed never arrives (the status line does, the body does not); streamed ones do. From
+  WSL, `http://10.89.4.1:8090/v1` (the container network's gateway) answers both. storyaiapp uses that.

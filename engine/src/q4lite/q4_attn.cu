@@ -308,6 +308,36 @@ void attn_state_reset(const AttnShape& s, const AttnState& st, cudaStream_t stre
     // the KV pools need no clearing: cells are read only after they are written
 }
 
+// Q4-CKPT (story-engine fork): [tail kTail x ixd][dead ixd][pooled row of block pos / 4: ixd] floats, then block_pos (int32)
+size_t attn_ckpt_bytes(const AttnShape& s) { return ((size_t) kTail + 2) * s.ixd * 4 + 4; }
+
+bool attn_ckpt_save(const AttnShape& s, const AttnState& st, int pos, void* host, cudaStream_t stream, std::string& err) {
+    if (pos < 1 || pos >= st.max_ctx) { err = "attn_ckpt_save: position out of range"; return false; }
+    uint8_t* h = (uint8_t*) host;
+    const size_t row = (size_t) s.ixd * 4, b = (size_t) pos / 4;
+    cudaMemcpyAsync(h, st.ix_tail, kTail * row, cudaMemcpyDeviceToHost, stream);
+    cudaMemcpyAsync(h + kTail * row, st.ix_dead, row, cudaMemcpyDeviceToHost, stream);
+    cudaMemcpyAsync(h + (kTail + 1) * row, st.ix_pooled + b * s.ixd, row, cudaMemcpyDeviceToHost, stream);
+    cudaMemcpyAsync(h + (kTail + 2) * row, st.ix_block_pos, 4, cudaMemcpyDeviceToHost, stream);
+    const cudaError_t e = cudaStreamSynchronize(stream);
+    if (e != cudaSuccess) { err = std::string("attn_ckpt_save: ") + cudaGetErrorString(e); return false; }
+    return true;
+}
+
+bool attn_ckpt_restore(const AttnShape& s, const AttnState& st, int pos, const void* host, cudaStream_t stream, std::string& err) {
+    if (pos < 1 || pos >= st.max_ctx) { err = "attn_ckpt_restore: position out of range"; return false; }
+    const uint8_t* h = (const uint8_t*) host;
+    const size_t row = (size_t) s.ixd * 4, b = (size_t) pos / 4, pages = (size_t) st.max_ctx / 4;
+    cudaMemcpyAsync(st.ix_tail, h, kTail * row, cudaMemcpyHostToDevice, stream);
+    cudaMemcpyAsync(st.ix_dead, h + kTail * row, row, cudaMemcpyHostToDevice, stream);
+    cudaMemcpyAsync(st.ix_pooled + b * s.ixd, h + (kTail + 1) * row, row, cudaMemcpyHostToDevice, stream);
+    if (b < pages) cudaMemsetAsync(st.ix_pooled + (b + 1) * s.ixd, 0, (pages - b) * row, stream);   // the rows above, as reset left them (pages + 1 rows in all)
+    cudaMemcpyAsync(st.ix_block_pos, h + (kTail + 2) * row, 4, cudaMemcpyHostToDevice, stream);
+    const cudaError_t e = cudaStreamSynchronize(stream);
+    if (e != cudaSuccess) { err = std::string("attn_ckpt_restore: ") + cudaGetErrorString(e); return false; }
+    return true;
+}
+
 size_t attn_scratch_bytes(const AttnShape& s, int max_n, int max_ctx) {
     const K::QsaShapes q = qshapes(s);
     const int cap = (int) K::qsa_selection_width(K::kTopkMaxCells, q);
