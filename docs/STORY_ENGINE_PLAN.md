@@ -446,6 +446,33 @@ the user's request first in the queue, but once it streams, a background read be
   narrator streamed alone in 25 of 28 calls, so nothing would change. Turn it on with
   `STRATA_Q4_DECODE_STEPS=4 docker-compose -f docker-compose.qwen4.yml up -d` once background calls are marked.
 
+### Phase 8: an alone request takes the drafter on Qwen4
+
+Why: Qwen4's MTP drafter runs only for the single request (slot 0, about 160 tok/s on the RTX 4090); a request in
+another batch slot decodes without it (about 100). Phase 1b kept slot 0 for the session that held it, so a request of
+another session that was alone was read in its own slot. The trace's `alone` / `beside` counts (2026-12-05) showed
+the cost in storyaiapp's Q4E replay (turns 60 to 69, phase 6's cache on):
+
+| | Tokens | Made alone in a slot | Beside others | On the drafter path | Speed in a slot |
+|---|---|---|---|---|---|
+| Her mind | 59,280 | 58,482 | 356 | 0 of 62 calls | about 100 tok/s |
+| Narrator | 20,836 | 20,601 | 0 | 0 of 26 calls | about 101 tok/s |
+| All calls | 116,241 | 81,934 (70%) | 722 | | |
+
+The side calls held slot 0 (321 of their 355 calls took the drafter path). Almost nothing ran beside another request,
+so moving a stream mid-answer would not help; where a request starts does.
+
+- **Built (2026-12-05), off unless asked:** `STRATA_Q4_SOLO_ALONE=1` in the container. With the engine's prefix cache
+  on (INFO `prefix_cache`), a request that is alone takes the single-request way whichever session holds slot 0, and
+  its session claims slot 0. The start of its prompt comes back from the cache, and later so does the other
+  session's. Without the cache, nothing changes. `slot_sessions.solo_alone` and `StrataEngine._session_solo`.
+- **Checked:** the unit tests in `terminal/serve/test_slot_sessions.py`: an alone request takes slot 0 from another
+  session with the switch and the cache; without either, the phase 1b rule as before; never while slot 0 is busy.
+- **Estimate, not measured:** her mind and the narrator at about 160 instead of 100 tok/s would save about 290 s over
+  Q4E's 10 turns (about 29 s a turn against a 125 s median), less the reading after each restore from the cache.
+- **Measured next:** one replay of turns 60 to 69 with it on: turn times, the tok/s of her mind and the narrator, their
+  `cached_tokens` (a restore from the cache may share less than the session's own slot did), and the trace's `alone`.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.

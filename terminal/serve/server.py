@@ -2995,9 +2995,12 @@ class StrataEngine:
     def _session_solo(self, prompt: list[int], session: str | None) -> bool:
         """(The fork) on such an engine, a request that is alone goes the solo way (GEN: slot 0's conversation, with the MTP
         drafter) only when slot 0 is a slot it may take: its session's own, or one no live session holds.  Otherwise it is read
-        by BGEN in the slot pick_slot gives it, and slot 0 keeps its own session's conversation."""
+        by BGEN in the slot pick_slot gives it, and slot 0 keeps its own session's conversation.  Phase 8
+        (STRATA_Q4_SOLO_ALONE, with the prefix cache on): slot 0 whenever it is free, for the drafter."""
         with self.slot_cv:
             free = [b for b in self.slot_order if not self.slot_busy[b]]
+            if slot_sessions.solo_alone(self):
+                return 0 in free
             return 0 in free and 0 in self.slot_sessions.allowed(self, free, session, None)
 
     def slots_view(self) -> list[dict]:

@@ -22,6 +22,12 @@ another slot is read there and slot 0's conversation stays for its own session. 
 solo request leaves in slot 0, as it does for Inkling (without it, slot 0's record would be stale after every solo
 request on these engines).
 
+Phase 8 (STRATA_Q4_SOLO_ALONE=1, off unless set): with the engine's prefix cache on (INFO prefix_cache), a request that
+is alone takes the solo way, with the drafter, whichever session slot 0 holds.  The cache brings back the start of its
+prompt (and later the start of the other session's), so keeping slot 0 for one session no longer saves a read; it cost
+the drafter instead.  In storyaiapp's Q4E replay, 70% of the tokens were made by requests alone in their own slot at
+about 100 tok/s, where the solo way runs at about 160.  The session claims slot 0 as any solo request does.
+
 Not covered: Inkling-2-Mini's own solo route (_inkling_route) does not look at sessions yet.
 """
 from __future__ import annotations
@@ -32,6 +38,7 @@ import time
 
 WAIT_S = float(os.environ.get("STRATA_SESSION_WAIT_S", "5") or 0)
 IDLE_S = float(os.environ.get("STRATA_SESSION_IDLE_S", "900") or 900)
+SOLO_ALONE = os.environ.get("STRATA_Q4_SOLO_ALONE", "").strip() not in ("", "0")   # phase 8 (see above)
 FIELD = "strata_session"
 _NAME = re.compile(r"[!-~]{1,128}")      # visible ASCII, no spaces: it is written in the log and in /slots
 
@@ -99,6 +106,17 @@ class Sessions:
         moved = session is not None and before != slot
         self.owner[slot] = session
         return before, moved
+
+
+def solo_alone(engine) -> bool:
+    """(Phase 8) STRATA_Q4_SOLO_ALONE is set and the engine's INFO says its prefix cache is on: a request that is alone
+    takes the solo way whichever session slot 0 holds."""
+    if not SOLO_ALONE:
+        return False
+    try:
+        return int(((getattr(engine, "info", None) or {}).get("prefix_cache")) or 0) > 0
+    except (TypeError, ValueError):
+        return False
 
 
 def table(engine) -> Sessions:

@@ -195,6 +195,32 @@ class Qwen4SoloPath(unittest.TestCase):
         self.assertTrue(e._session_solo([1, 2, 3], "p:story"))
         self.assertTrue(e._session_solo([1, 2, 3], None))
 
+    def held(self, info):
+        e = engine(3, q4s=True)
+        e.info = info
+        with e.slot_cv:
+            slot_sessions.table(e).on = True
+            e._session_claim(0, "p:side")
+            e._session_claim(1, "p:story")
+        e.slot_used = [time.time()] * 3
+        return e
+
+    def test_phase_8_with_the_prefix_cache_an_alone_request_takes_slot_0(self):
+        with mock.patch.object(slot_sessions, "SOLO_ALONE", True):
+            e = self.held({"prefix_cache": "8192"})
+            self.assertTrue(e._session_solo([1, 2, 3], "p:story"))     # its own slot is 1: the drafter all the same
+            self.assertTrue(e._session_solo([8], None))
+            self.assertTrue(e._session_solo([9], "p:narrator"))
+            e.slot_busy[0] = True
+            self.assertFalse(e._session_solo([1, 2, 3], "p:story"))    # (slot 0 busy: never)
+
+    def test_phase_8_needs_the_switch_and_the_cache(self):
+        for on, info in ((True, {}), (True, {"prefix_cache": "0"}), (True, {"prefix_cache": "x"}), (False, {"prefix_cache": "8192"})):
+            with self.subTest(on=on, info=info), mock.patch.object(slot_sessions, "SOLO_ALONE", on):
+                e = self.held(info)
+                self.assertFalse(e._session_solo([1, 2, 3], "p:story"))   # as before: slot 1 is its own
+                self.assertTrue(e._session_solo([7], "p:side"))
+
 
 class SeenInMetrics(unittest.TestCase):
     def test_each_slot_names_its_session_only_once_sessions_are_on(self):
