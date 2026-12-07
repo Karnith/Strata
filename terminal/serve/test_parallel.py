@@ -51,7 +51,7 @@ def reader():
 threading.Thread(target=reader, daemon=True).start()
 print("INFO engine=0.1.39" + (f" batch_slots={fit}" if fit >= 2 else "") +
       (" slot_cache=1" if "--slotcache" in args else "") + (f" batch_groups={groups}" if groups > 1 else "") +
-      (" slot_read=1" if SR else ""), flush=True)
+      (" slot_read=1" if SR else "") + (" prefix_cache=8192" if "--prefixcache" in args else ""), flush=True)   # (the fork: strata-q4-lite's INFO)
 if "--fake-stage-plan" in args:
     print("strata serve: layer split: layers 0-11 (CUDA0), 12-23 (CUDA1), 24-35 (CUDA2), "
           "36-47 (CUDA3), one hand-off per window", file=sys.stderr, flush=True)

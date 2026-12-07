@@ -2230,9 +2230,11 @@ class StrataEngine:
     def _may_go_solo(self, left: int, times: int, embeddings) -> bool:
         """A request decoding in a slot that is alone now (no other slot busy, nobody waiting) goes back to the solo
         path with its MTP drafts: the engine continues it from the slot's sessions (its slot cache; INFO
-        slot_cache=1).  STRATA_PARALLEL_SOLO=0 keeps it in the slot."""
+        slot_cache=1).  STRATA_PARALLEL_SOLO=0 keeps it in the slot.  (The fork, phase 9) strata-q4-lite has no slot
+        cache: with STRATA_Q4_SOLO_AGAIN its prefix cache resumes the request instead (slot_sessions.solo_again)."""
         if (embeddings or times >= self.SOLO_AGAIN_MAX or left < self.SOLO_AGAIN_MIN_LEFT or
-                not (self.info or {}).get("slot_cache") or os.environ.get("STRATA_PARALLEL_SOLO") == "0"):
+                not ((self.info or {}).get("slot_cache") or slot_sessions.solo_again(self))
+                or os.environ.get("STRATA_PARALLEL_SOLO") == "0"):
             return False
         if self.slot_read and self._several_chats():        # its next turn is read in this slot: it stays
             return False
@@ -2456,7 +2458,8 @@ class StrataEngine:
                     if started is not None:
                         started()
                     phase = "solo"
-                    slot_trace.note(cancel, slot="solo", why="solo")      # (the fork) STRATA_SLOT_TRACE
+                    if not solo_again:                      # (the fork) STRATA_SLOT_TRACE; a request back from a slot keeps the slot it was read in (back=)
+                        slot_trace.note(cancel, slot="solo", why="solo")
                     self._ctl_mode, self._ctl_result, self._yielded = "solo", None, None
                     self._ctl_erred = False
                     def others():
@@ -2757,6 +2760,7 @@ class StrataEngine:
                                 reused0 = (self.last or {}).get("reused")
                             prompt, left = list(ids) + out, int(max_new) - len(out)
                             solo_again += 1
+                            slot_trace.note(cancel, back=solo_again)    # (the fork) STRATA_SLOT_TRACE
                             btrace("back to the solo path")
                             break
                         return

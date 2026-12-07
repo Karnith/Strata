@@ -221,6 +221,40 @@ class Qwen4SoloPath(unittest.TestCase):
                 self.assertFalse(e._session_solo([1, 2, 3], "p:story"))   # as before: slot 1 is its own
                 self.assertTrue(e._session_solo([7], "p:side"))
 
+    def test_phase_9_needs_its_switch_phase_8_and_this_engine(self):
+        cache = {"prefix_cache": "16384"}
+        for again, alone, q4s, info, want in ((True, True, True, cache, True), (False, True, True, cache, False),
+                                              (True, False, True, cache, False), (True, True, False, cache, False),
+                                              (True, True, True, {}, False), (True, True, True, {"prefix_cache": "0"}, False)):
+            with self.subTest(again=again, alone=alone, q4s=q4s, info=info), \
+                    mock.patch.object(slot_sessions, "SOLO_AGAIN", again), mock.patch.object(slot_sessions, "SOLO_ALONE", alone):
+                e = engine(3, q4s=q4s)
+                e.info = info
+                self.assertIs(slot_sessions.solo_again(e), want)
+
+    def test_phase_9_a_request_left_alone_in_a_slot_may_go_back(self):
+        """StrataEngine._may_go_solo: upstream's rule (an engine with a slot cache), or Qwen4 with phase 9."""
+        cache = {"prefix_cache": "16384"}
+        with mock.patch.object(slot_sessions, "SOLO_AGAIN", True), mock.patch.object(slot_sessions, "SOLO_ALONE", True):
+            e = engine(3, q4s=True)
+            e.info = cache
+            e.slot_busy[2] = True                                       # its own slot, nothing else busy
+            e.waiting = 0
+            self.assertTrue(e._may_go_solo(500, 0, None))
+            self.assertFalse(e._may_go_solo(500, 2, None))             # at most twice (SOLO_AGAIN_MAX)
+            self.assertFalse(e._may_go_solo(10, 0, None))              # too little left (SOLO_AGAIN_MIN_LEFT)
+            self.assertFalse(e._may_go_solo(500, 0, ["picture"]))     # pictures stay
+            e.waiting = 1
+            self.assertFalse(e._may_go_solo(500, 0, None))             # someone waits
+            e.waiting = 0
+            e.slot_busy[1] = True
+            self.assertFalse(e._may_go_solo(500, 0, None))             # another slot is busy
+            e.slot_busy[1] = False
+            with mock.patch.dict("os.environ", {"STRATA_PARALLEL_SOLO": "0"}):
+                self.assertFalse(e._may_go_solo(500, 0, None))
+        with mock.patch.object(slot_sessions, "SOLO_AGAIN", False), mock.patch.object(slot_sessions, "SOLO_ALONE", True):
+            self.assertFalse(e._may_go_solo(500, 0, None))             # without the switch: it stays, as before
+
 
 class SeenInMetrics(unittest.TestCase):
     def test_each_slot_names_its_session_only_once_sessions_are_on(self):

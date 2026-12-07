@@ -28,6 +28,14 @@ prompt (and later the start of the other session's), so keeping slot 0 for one s
 the drafter instead.  In storyaiapp's Q4E replay, 70% of the tokens were made by requests alone in their own slot at
 about 100 tok/s, where the solo way runs at about 160.  The session claims slot 0 as any solo request does.
 
+Phase 9 (STRATA_Q4_SOLO_AGAIN=1 with phase 8, off unless set): a request that started beside another one, in a batch
+slot, goes back to the solo way once it is left alone, as upstream's engines with a slot cache do
+(StrataEngine._may_go_solo; at most twice a request).  strata-q4-lite keeps no slot cache: the solo way resumes the
+request from the prefix cache's entry its own read saved and reads the rest of its prompt (under 256 tokens) and what it
+has written so far again.  In storyaiapp's Q4J replay, story calls that started while a check held slot 0 made 6,357
+tokens alone in a batch slot at about 70 to 100 tok/s; the kept notes' update took 14 to 21 s there and 7 to 9 s on the
+solo way.
+
 Not covered: Inkling-2-Mini's own solo route (_inkling_route) does not look at sessions yet.
 """
 from __future__ import annotations
@@ -39,6 +47,7 @@ import time
 WAIT_S = float(os.environ.get("STRATA_SESSION_WAIT_S", "5") or 0)
 IDLE_S = float(os.environ.get("STRATA_SESSION_IDLE_S", "900") or 900)
 SOLO_ALONE = os.environ.get("STRATA_Q4_SOLO_ALONE", "").strip() not in ("", "0")   # phase 8 (see above)
+SOLO_AGAIN = os.environ.get("STRATA_Q4_SOLO_AGAIN", "").strip() not in ("", "0")   # phase 9 (see above)
 FIELD = "strata_session"
 _NAME = re.compile(r"[!-~]{1,128}")      # visible ASCII, no spaces: it is written in the log and in /slots
 
@@ -117,6 +126,12 @@ def solo_alone(engine) -> bool:
         return int(((getattr(engine, "info", None) or {}).get("prefix_cache")) or 0) > 0
     except (TypeError, ValueError):
         return False
+
+
+def solo_again(engine) -> bool:
+    """(Phase 9) STRATA_Q4_SOLO_AGAIN is set, the engine is strata-q4-lite and phase 8 holds (its switch and the prefix
+    cache): a request decoding alone in a batch slot goes back to the solo way."""
+    return SOLO_AGAIN and getattr(engine, "q4s_engine", False) is True and solo_alone(engine)
 
 
 def table(engine) -> Sessions:

@@ -107,6 +107,16 @@ class TheLine(unittest.TestCase):
             slot_trace.count(c, "alone")
             self.assertFalse(hasattr(c, "_strata_trace"))
 
+    def test_the_moves_back_to_the_solo_path_last(self):
+        with mock.patch.object(slot_trace, "ON", True):
+            self.assertTrue(slot_trace.line(threading.Event(), PROMPT, {}, RECORD).endswith(" fixed=- back=0"))
+            c = threading.Event()
+            slot_trace.note(c, slot=2, why="empty")
+            slot_trace.note(c, back=1)
+            line = slot_trace.line(c, PROMPT, {}, RECORD)
+        self.assertIn(" slot=2 why=empty ", line)                     # the slot it was read in stays
+        self.assertTrue(line.endswith(" back=1"))
+
     def test_the_effort(self):
         self.assertEqual(slot_trace.effort_of({"reasoning_effort": "high"}), "high")
         self.assertEqual(slot_trace.effort_of({"chat_template_kwargs": {"reasoning_effort": "medium"}}), "medium")

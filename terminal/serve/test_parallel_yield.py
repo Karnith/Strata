@@ -313,6 +313,33 @@ class ParallelServiceYield(tp.FakeEngineCase):
         with self.svc.status_lock:
             self.assertEqual(len(self.svc.history), 2)
 
+    def left_alone_on_qwen4(self, again):
+        """(The fork, phase 9) as above on strata-q4-lite: no slot cache, its prefix cache on (INFO prefix_cache)."""
+        from serve import slot_sessions
+        with mock.patch.object(slot_sessions, "SOLO_AGAIN", again), mock.patch.object(slot_sessions, "SOLO_ALONE", True):
+            self.start(2, more=("--prefixcache",))
+            self.engine.q4s_engine = True
+            res = {}
+            long = threading.Thread(target=lambda: res.setdefault("long", self.chat("LONGREPLY please", max_tokens=200)))
+            long.start()
+            time.sleep(0.05)
+            short = self.chat("short", max_tokens=200)
+            long.join(30)
+        self.assertEqual(short["choices"][0]["message"]["content"], "ok, done.")
+        self.assertEqual(res["long"]["choices"][0]["message"]["content"], "ok, " + "la " * 15 + "done.")
+        self.assertFalse(any(self.engine.slot_busy))
+        return [x.split()[0] for x in self.log.read_text().splitlines()]
+
+    def test_qwen4_left_alone_goes_back_to_the_solo_path_with_phase_9(self):
+        kinds = self.left_alone_on_qwen4(True)
+        self.assertIn("BGEN", kinds)
+        self.assertEqual(kinds[-1], "GEN", kinds)            # the long one alone again: a GEN after the BGENs
+
+    def test_qwen4_stays_in_its_slot_without_phase_9(self):
+        kinds = self.left_alone_on_qwen4(False)
+        self.assertEqual(kinds[-1], "BGEN", kinds)           # as before: no GEN after the slots
+        self.assertEqual(kinds.count("GEN"), 1, kinds)
+
     def test_next_turn_goes_back_to_its_slot(self):
         self.start(2)
         a = "conversation A, first turn"

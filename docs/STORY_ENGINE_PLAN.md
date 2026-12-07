@@ -497,6 +497,42 @@ so moving a stream mid-answer would not help; where a request starts does.
     in the trace, the narrator 72% both times) and cost about 0.1 s more to the first token.
 - **On in the container** since then (`STRATA_Q4_SOLO_ALONE=1`, the compose default).
 
+### Phase 9: a request left alone in a slot goes back to the drafter on Qwen4
+
+Why: phase 8 picks the path when a request arrives. One that arrives while another request holds slot 0 is read in a
+batch slot. It stays there without the drafter for its whole answer, even once it is alone. In storyaiapp's Q4J and Q4K
+(2026-12-06, RTX 4090, 3 slots, prefix cache 8 and 16 GB) this hit the kept notes' update: the story call after the
+narrator, 10 a run, about 1,350 tokens each. From the server's trace and done lines:
+
+| The kept notes' update | Q4J | Q4K |
+|---|---|---|
+| On the drafter path | 5 calls, 7 to 9 s, 165 to 205 tok/s | 6 calls, 7 to 13 s (13: a prompt read cold), 189 to 201 tok/s |
+| In a batch slot | 5 calls, 14 to 21 s, 54 to 105 tok/s | 4 calls, 14 to 21 s, 64 to 101 tok/s |
+| Tokens made alone in the slot | 5,457 of their 6,375 | 4,705 of their 5,082 |
+
+Each of them started while a check was running, then wrote most of its answer alone. All long calls (300 tokens or
+more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
+
+- **Built (2026-12-06), off unless asked:** `STRATA_Q4_SOLO_AGAIN=1`, with phase 8 and the prefix cache. Upstream
+  already sends a request that is left alone in a slot back to the solo path, but only on an engine with a slot cache
+  (INFO `slot_cache=1`), and strata-q4-lite has none. With the switch, `StrataEngine._may_go_solo` counts the prefix
+  cache instead. The slot is stopped (`BSTOP`), and the solo path (GEN, slot 0) resumes the request from the entry its
+  own read saved. It reads the rest of its prompt again (under 256 tokens), and what it has written. At most twice a
+  request, and only with 32 tokens or more still allowed (upstream's limits). `slot_sessions.solo_again`.
+- **The trace** gets `back=N` at the end of its line: the moves back. `slot` stays the slot the request was read in.
+- **Checked:**
+  - `terminal/serve/test_slot_sessions.py`: the switch needs phase 8, the cache and Qwen4. `_may_go_solo` keeps its
+    rules (twice at most, 32 tokens left, not with pictures, not while another slot is busy or someone waits).
+  - `terminal/serve/test_parallel_yield.py`, over the fake engine with `prefix_cache` in its INFO: a long request
+    whose neighbour finished goes back to the solo path with the switch (a GEN after the BGENs), and stays in its slot
+    without it.
+  - `terminal/serve/test_slot_trace.py`: the `back` field.
+- **Estimate, not measured:** on the drafter, 1,300 tokens take about 7 s instead of 13. A move costs a cache restore
+  (about 0.1 s in phase 8) and reading again what the request has written, at about 2,300 tok/s (0.1 s for 250
+  tokens). After a restore the drafter keeps its old rows, which can lower its draft rate.
+- **Left off in the container** until storyaiapp's replay measures it:
+  `STRATA_Q4_SOLO_AGAIN=1 docker-compose -f docker-compose.qwen4.yml up -d` (an image with phase 9).
+
 ### The prefix cache's size: what its drops cost (Q4J and Q4K)
 
 Why: phase 6's 8 GB cache was full after storyaiapp's runs (99 to 100 entries, 8,130 to 8,180 of 8,192 MiB in the
@@ -546,7 +582,11 @@ whether the dropped entries would have been used again, and the engine said noth
     off the median turn is the run's own variation, not the cache.
   - Read from the start, or almost, in both runs at either size: besides the run's first prompt, three story prompts a
     run of 19,675 to 22,930 tokens (0 to 4,864 reused, 6.1 to 7.2 s to the first token). No saved entry started them
-    further, so a bigger cache does not help them.
+    further, so a bigger cache does not help them. They are storyaiapp's chapters: every 10 turns a chapter replaces
+    the window's ten oldest turns, so the story prompt changes right after the earlier chapters (Q4J: the chapter
+    written at 15:10:11, the 22,777-token read at 15:10:56). storyaiapp's issue 059 will send the new prompt's start
+    once with `max_tokens: 1` after a chapter, so the next story call finds an entry.
+  - **Kept at 16 GB** (storyaiapp's decision, 2026-12-06): the compose default is now 16384.
   - Memory: with 16 GB full, the VM had 6.8 GiB available and its swap unused (2026-12-06, after Q4K). A bigger cache
     does not fit beside the model.
 

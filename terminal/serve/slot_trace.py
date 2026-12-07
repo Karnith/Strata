@@ -4,7 +4,7 @@ The story-engine fork (docs/STORY_ENGINE_PLAN.md, phase 1a: "a trace line per re
 (any value but empty or 0); then the server prints, when a request ends:
 
     [strata] trace: id=... slot=1 why=prefix held=24812 match=24790 prompt=25034 reused=24790 wait_ctl=0.0 wait_slot=0.0
-                    first=1.42 out=212 finish=stop effort=low head=3f9a12c0 head1k=91bd02aa session=p1:story priority=- fixed=-
+                    first=1.42 out=212 finish=stop effort=low head=3f9a12c0 head1k=91bd02aa session=p1:story priority=- fixed=- back=0
 
     slot       the batch slot it ran in, "solo" (the single request, slot 0 with the drafter), "-" (none)
     why        how it got that slot: session (its session's own), prefix (the slot held the start of its prompt),
@@ -24,6 +24,9 @@ The story-engine fork (docs/STORY_ENGINE_PLAN.md, phase 1a: "a trace line per re
     session    its strata_session; priority: "background" or "-"
     fixed      strata_constrained: the answer's tokens the schema forbade and the server replaced ("-": not asked;
                serve/constrained.py)
+    back       the times it went from a batch slot back to the single request's path once left alone (an engine with a
+               slot cache, or Qwen4 with STRATA_Q4_SOLO_AGAIN; serve/slot_sessions.py phase 9).  `slot` stays the
+               slot it was read in; its tokens after the move are the single path's
 
 Only counts, times and hashes: a trace can be shared without sharing a story.  Nothing here changes what is served.
 """
@@ -124,6 +127,6 @@ def line(cancel, ids, sampling, record: dict) -> str | None:
         ("head", head_hash(ids, 64)), ("head1k", head_hash(ids, 1024)),
         ("session", sampling.get("strata_session") or "-"),
         ("priority", "background" if sampling.get("strata_priority") == "background" else "-"),
-        ("fixed", t.get("fixed", "-")),
+        ("fixed", t.get("fixed", "-")), ("back", t.get("back", 0)),
     ]
     return "[strata] trace: " + " ".join(f"{k}={num(v)}" for k, v in fields)
