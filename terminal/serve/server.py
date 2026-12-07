@@ -352,6 +352,7 @@ from serve import q4_metrics  # noqa: E402   (the story-engine fork: Qwen4's exp
 from serve import error_text  # noqa: E402   (the story-engine fork: strata_error_text)
 from serve import value_probs  # noqa: E402   (the story-engine fork: strata_value_probs)
 from serve import constrained  # noqa: E402   (the story-engine fork: strata_constrained)
+from serve import keep_tools  # noqa: E402   (the story-engine fork: strata_keep_tools)
 from serve import slot_trace  # noqa: E402   (the story-engine fork: STRATA_SLOT_TRACE)
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
@@ -6681,7 +6682,9 @@ class Service:
         recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
         looped, next_loop_check = False, LOOP_CHECK_EVERY       # #728: reasoning that repeats whole passages
         raw_ids = []                                    # every generated id (STRATA_DEBUG: dump raw model text)
-        con = getattr(cancel, "_strata_constraint", None)   # (the fork) strata_constrained: a constrained.Run (serve/constrained.py)
+        # (the fork) strata_constrained / strata_keep_tools: a constrained.Run or a keep_tools.NoCalls (serve/constrained.py,
+        # serve/keep_tools.py)
+        con = getattr(cancel, "_strata_constraint", None)
         if con is not None:
             slot_trace.note(cancel, fixed=0)
         admission_rejected = False                      # #3040: the engine's batch slots refused it before it read anything
@@ -6859,9 +6862,9 @@ class Service:
                                 if trace is not None and trace["first_token_s"] is None:
                                     with self.status_lock:
                                         trace["first_token_s"] = round(time.perf_counter() - trace["_clock"], 3)
-                                if con is not None and getattr(parser, "state", None) == "content" and not con.takes(t):
-                                    n -= 1              # (the fork) strata_constrained: not taken; the pass ends and fix() below
-                                    slip = t            # writes what the schema allows in its place
+                                if con is not None and not con.takes_in(t, getattr(parser, "state", None)):
+                                    n -= 1              # (the fork) strata_constrained / strata_keep_tools: not taken; the pass
+                                    slip = t            # ends and fix() below writes what is allowed in its place
                                     break
                                 if t in self.stop_ids:
                                     if force and parser.state == "reasoning" and parser.buf == THINK_END:
@@ -6979,11 +6982,12 @@ class Service:
                             break
                         if slip is not None and not cancel.is_set():
                             # (the fork) strata_constrained: the model's most likely token the schema allows takes the slip's
-                            # place, or the server writes the shortest valid end (serve/constrained.py)
+                            # place, or the server writes the shortest valid end (serve/constrained.py); strata_keep_tools:
+                            # its most likely token that opens no call (serve/keep_tools.py)
                             extra, ended = con.fix(self.engine, prompt + seg, pass_sampling, cancel, slip=slip,
                                                    lp_k=top_logprobs(sampling or {}), hold_key=HOLD_KEY)
                             slot_trace.note(cancel, fixed=con.replaced)
-                            print(f"[strata] constrained: token {n + 1} of the reply replaced ({con.last}; "
+                            print(f"[strata] {con.label}: token {n + 1} of the reply replaced ({con.last}; "
                                   f"{con.replaced} in this answer)", flush=True)
                             for t in extra:
                                 n += 1
@@ -7383,7 +7387,7 @@ class Service:
         if markup_retried is not None:
             done["tool_markup_retry"] = markup_retried
         if con is not None:
-            done["constrained"] = con.result()           # (the fork) strata_constrained
+            done["constrained"] = con.choice_fields()    # (the fork) strata_constrained / strata_keep_tools: the choice's fields
         if declared:
             # strata_unread_tool_markup (GUI-C-1116 reads it): the reply the client got ends in tool-call markup that is
             # no call and is not one of strata_rejected_tool_calls' (a declared name's block that does not read, a cut one)
@@ -7638,8 +7642,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
                 last["strata_rejected_tool_calls"] = x["rejected_tool_calls"]     # #3796: only when a call was refused as undeclared
             if x.get("unread_tool_markup"):
                 last["strata_unread_tool_markup"] = x["unread_tool_markup"]
-            if x.get("constrained") is not None:      # (the fork) strata_constrained: the tokens replaced (serve/constrained.py)
-                last["choices"][0]["strata_constrained"] = x["constrained"]
+            if x.get("constrained") is not None:      # (the fork) strata_constrained / strata_keep_tools: the tokens replaced
+                last["choices"][0].update(x["constrained"])   # (serve/constrained.py, serve/keep_tools.py)
             yield last
     if not answered_done and not cancel.is_set():
         # Every admitted request ends with a "done" event that carries its finish reason. A run that simply stopped (a 200 with one chunk and no
@@ -9043,6 +9047,9 @@ def make_handler(svc: Service):
             messages, tools, kw = openai_to_messages(req)
             require_messages(messages)                # an empty conversation is a 400, as OpenAI answers it, not a reply to nothing
             self._no_local_images(messages)
+            # (the fork) strata_keep_tools: the tools the prompt still shows with tool_choice "none" (serve/keep_tools.py);
+            # everything else below sees a request without tools
+            shown = keep_tools.shown(req, tools)
             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # as the Responses route: no tools are offered
                 tools = None
             force = svc.force_text(forced_call(req.get("tool_choice"), tools))      # a bad value is a 400 before anything is sent
@@ -9099,8 +9106,11 @@ def make_handler(svc: Service):
             cancel = threading.Event()
             if cs is not None:
                 cancel._strata_constraint = constrained.Run(cs.schema, svc.tok, svc.stop_ids, req.get("seed"))
+            if shown:                                        # (the fork) strata_keep_tools: the reply opens no call
+                cancel._strata_constraint = keep_tools.NoCalls(keep_tools.opening_ids(svc.tok), svc.tok, svc.stop_ids,
+                                                               req.get("seed"), inner=getattr(cancel, "_strata_constraint", None))
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
-            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
+            ids, thinking, max_new = svc.prepare(messages, shown or tools, kw, max_new, force=force, req=req, cancel=cancel)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
                                {t["name"] for t in extra}) if use_mcp else None

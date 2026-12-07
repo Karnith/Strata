@@ -724,6 +724,53 @@ def parse_lp(line: str, token: int) -> list[tuple[int, float]]:
     return out
 
 
+def probe(engine, prompt, sampling, cancel, hold_key=None, steps=1, go_on=None):
+    """A greedy pass at the end of `prompt` that reads the model's PROBE_TOP most likely tokens at its first step, in the
+    request's own slot.  Returns (made, line, own): its tokens (up to `steps`, on while `go_on(made)` says so), the
+    engine's LP line of the first (None: none) and the request's own logprob entries (None: it asked for none), where
+    the picked token's entry goes (own_entry).  strata_keep_tools (serve/keep_tools.py) repairs with it too."""
+    import threading
+    ev = threading.Event()
+    for key in ("_strata_request_id", "_strata_key"):
+        if hasattr(cancel, key):
+            setattr(ev, key, getattr(cancel, key))
+    mine = getattr(cancel, "_strata_lp_lines", None)
+    solo = getattr(engine, "lp_lines", None)
+    ps = {k: v for k, v in (sampling or {}).items() if k != hold_key}
+    # greedy: the probe's tokens after its first are the model's most likely way on; its first token's logprobs are the
+    # model's whatever the temperature, and the pick draws at the request's own
+    ps.update({"logprobs": True, "top_logprobs": PROBE_TOP, "temperature": 0})
+    ps.pop("allowed_token_ids", None)
+    made = []
+    gen = engine.generate(prompt, steps, ps, ev)
+    try:
+        for t in gen:
+            if t is None:
+                continue
+            made.append(t)
+            if go_on is None or not go_on(made):
+                break
+    finally:
+        gen.close()
+    lines = getattr(ev, "_strata_lp_lines", None)
+    if lines is None:
+        lines = getattr(engine, "lp_lines", None)
+        lines = lines if getattr(lines, "owner", None) is ev else None
+        if solo is not None and getattr(solo, "owner", None) is cancel:
+            engine.lp_lines = solo                     # the request's own lines stay the engine's (LogprobEntries reads them)
+    first = made[0] if made else None
+    line = lines[0][1] if lines and first is not None and lines[0][0] == first else None
+    own = mine if mine is not None else (solo if getattr(solo, "owner", None) is cancel else None)
+    return made, line, own
+
+
+def own_entry(own, pick, cands, lp_k) -> None:
+    """The request's logprobs: the picked token's entry, from the probe's line (the lp_k most likely there)."""
+    if lp_k is not None and own is not None:
+        alts = " ".join(f"{i}:{v:.6f}" for i, v in sorted(cands, key=lambda p: -p[1])[:lp_k])
+        own.append((pick[0], f"LP {pick[1]:.6f} {alts}".rstrip() + "\n"))
+
+
 def choose(allowed: list, temperature: float, rng) -> tuple[int, float]:
     """The most likely of the allowed (greedy), or one drawn at the temperature among them."""
     if temperature <= 0 or len(allowed) == 1:
@@ -741,6 +788,7 @@ def choose(allowed: list, temperature: float, rng) -> tuple[int, float]:
 class Run:
     """strata_constrained for one request: the checker, fed the answer's tokens (Service._run calls takes() with each
     token while the parser is in the answer), and the repair at a token it refuses (fix())."""
+    label = "constrained"                              # (the server's log line at a repair)
 
     def __init__(self, schema: dict, tok, stop_ids, seed=None):
         import random
@@ -748,6 +796,7 @@ class Run:
         self.tok, self.stop_ids = tok, set(stop_ids or ())
         self.replaced, self.completed, self.last = 0, False, ""
         self.replacements: list[dict] = []
+        self.deny: set = set()                         # tokens a repair never picks (strata_keep_tools: a call's opening)
         self.rng = random.Random(seed) if seed is not None else random.Random()
 
     def bytes_of(self, t: int) -> bytes:
@@ -761,6 +810,10 @@ class Run:
             return self.checker.can_end()
         return self.checker.accept(self.bytes_of(t))
 
+    def takes_in(self, t: int, state) -> bool:
+        """Service._run's check of each token: takes() in the answer (the parser's "content"); any token elsewhere."""
+        return state != "content" or self.takes(t)
+
     def allows(self, t: int) -> bool:
         if t in self.stop_ids:
             return self.checker.can_end()
@@ -769,11 +822,14 @@ class Run:
     def result(self) -> dict:
         return {"replaced": self.replaced, "completed": self.completed, "replacements": self.replacements}
 
+    def choice_fields(self) -> dict:
+        """What the response's choice gets."""
+        return {FIELD: self.result()}
+
     def fix(self, engine, prompt, sampling, cancel, slip=None, lp_k=None, hold_key=None):
         """The model wrote `slip`, a token the schema forbids, at the end of `prompt`.  Returns (tokens, ended): the tokens
         to take in its place (the checker has them), and whether the answer is whole there (no more generation).  Each
         call adds an entry to `replacements` (see the module's docstring)."""
-        import threading
         self.replaced += 1
         path, at = self.checker.where()
         mode, before = self.checker.writing()
@@ -787,52 +843,24 @@ class Run:
             return [], True
         pick, temperature = None, float((sampling or {}).get("temperature") or 0)
         if self.replaced <= MAX_REPAIRS:
-            probe = threading.Event()
-            for key in ("_strata_request_id", "_strata_key"):
-                if hasattr(cancel, key):
-                    setattr(probe, key, getattr(cancel, key))
-            mine = getattr(cancel, "_strata_lp_lines", None)
-            solo = getattr(engine, "lp_lines", None)
-            ps = {k: v for k, v in (sampling or {}).items() if k != hold_key}
-            # greedy: the probe's tokens after its first are the model's most likely way on (`wanted`); its first
-            # token's logprobs are the model's whatever the temperature, and the pick below draws at the request's own
-            ps.update({"logprobs": True, "top_logprobs": PROBE_TOP, "temperature": 0})
-            ps.pop("allowed_token_ids", None)
             peek = at in ("value", "key")
-            made = []
-            gen = engine.generate(prompt, PEEK if peek else 1, ps, probe)
-            try:
-                for t in gen:
-                    if t is None:
-                        continue
-                    made.append(t)
-                    if not peek or t in self.stop_ids or made[0] != slip:
-                        break                          # (a probe that does not repeat the slip says nothing of it)
-                    if heading(mode, before, b"".join(self.bytes_of(x) for x in made if x not in self.stop_ids))[1]:
-                        break
-            finally:
-                gen.close()
-            lines = getattr(probe, "_strata_lp_lines", None)
-            if lines is None:
-                lines = getattr(engine, "lp_lines", None)
-                lines = lines if getattr(lines, "owner", None) is probe else None
-                if solo is not None and getattr(solo, "owner", None) is cancel:
-                    engine.lp_lines = solo             # the request's own lines stay the engine's (LogprobEntries reads them)
+
+            def go_on(made):                           # at a value or key, read on to its end for `wanted`
+                return (made[-1] not in self.stop_ids and made[0] == slip     # (a probe that does not repeat the slip
+                        and not heading(mode, before, b"".join(           # says nothing of it)
+                            self.bytes_of(x) for x in made if x not in self.stop_ids))[1])
+            made, line, own = probe(engine, prompt, sampling, cancel, hold_key, PEEK if peek else 1,
+                                    go_on if peek else None)
             first = made[0] if made else None
-            line = lines[0][1] if lines and first is not None and lines[0][0] == first else None
             if peek:
                 follow = made if first == slip else [slip] if slip is not None else []
                 text = heading(mode, before, b"".join(self.bytes_of(x) for x in follow if x not in self.stop_ids))[0]
                 entry["wanted"] = text.decode("utf-8", "replace")[:WANTED_MAX]
             cands = parse_lp(line, first) if first is not None else []
-            allowed = [(i, v) for i, v in cands if self.allows(i)]
+            allowed = [(i, v) for i, v in cands if i not in self.deny and self.allows(i)]
             if allowed:
                 pick = choose(allowed, temperature, self.rng)
-                own = mine if mine is not None else (solo if getattr(solo, "owner", None) is cancel else None)
-                if lp_k is not None and own is not None:
-                    # the request's logprobs: the picked token's entry, from the probe's line (the K most likely there)
-                    alts = " ".join(f"{i}:{v:.6f}" for i, v in sorted(cands, key=lambda p: -p[1])[:lp_k])
-                    own.append((pick[0], f"LP {pick[1]:.6f} {alts}".rstrip() + "\n"))
+                own_entry(own, pick, cands, lp_k)
         elif at in ("value", "key"):
             entry["wanted"] = heading(mode, before, slip_bytes)[0].decode("utf-8", "replace")[:WANTED_MAX]
         if pick is not None:

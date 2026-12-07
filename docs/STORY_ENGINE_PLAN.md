@@ -729,6 +729,56 @@ message and the start of the directive. The prefix cache saves on its 256-token 
   answers (temperature 0, `strata_constrained` and `strata_value_probs` on) were the same with and without the field
   in all five: equal hashes of the content, equal token counts, no replacement. Five decisions are not a measure of
   quality: storyaiapp compares its own.
+- **In storyai's replay (Q4O, p18, 20:42-20:59 PST, storyai's own counts):** decisions reused 18% of their prompt
+  tokens with the field, up from 4-8%. On its other structured calls the field cost them their match with the same
+  step's call a turn earlier (the passing step 68% to 34%, the graph step 28% to 21%), so storyai sends it on decisions
+  only.
+
+### Tools kept in the prompt (`strata_keep_tools`)
+
+Why: storyai's mind ends its tool rounds with a call that has no tools, so it answers instead of calling again, and its
+repairs carry none. Qwen4's template writes "Reasoning effort is set to ..." and then the tool list in its own first
+system turn (about 516 tokens for the mind's six tools). Without tools a prompt differs from the mind's own calls at
+token 11, and every later token sits 516 tokens earlier, so no entry of those calls fits it, though the rest of the
+conversation is the same. In Q4O the mind call seq 83 (22,723 tokens) resumed 17,920 tokens from the chapter warm-up,
+but seq 90 and 96 (seq 83's 25 messages, the mind's answer and one more user message, no tools) resumed only 5,120 from
+earlier calls without tools: they read 18,205 and 18,231 tokens, first token at 5.62 and 5.48 s. Q4O has 19 calls
+without tools that go on from the messages of an earlier call with tools. `tool_choice: "none"` does not help: the
+server takes the tools out of the prompt for it (the published behaviour, as the Responses route does).
+
+- **Built (2026-12-06), opt-in per request:** `"strata_keep_tools": true` with tools and `"tool_choice": "none"` on
+  `/v1/chat/completions` (`terminal/serve/keep_tools.py`). The prompt is rendered with the tools, as with
+  `tool_choice: "auto"`. The reply still calls nothing: the opening of a call (`<tool_call>`, one token on Qwen4) is
+  never taken, in the thinking or in the answer. When the model writes it, the server stops the engine, reads the
+  model's 20 most likely tokens there (a one-token pass, the repair `strata_constrained` makes) and takes the most
+  likely other one (greedy) or draws among them at the request's temperature. The end of the reply may take its place
+  once the answer has text, not before (a reply that wanted to call does not end empty). After 32 refused openings, or
+  when none of the 20 is another token, the reply ends there. The choice says `"strata_keep_tools": {"replaced": N}`;
+  the trace's `fixed=N` counts them. The rest of the request sees no tools, as with `tool_choice: "none"` alone: the
+  `response_format` directive does not speak of tools, and `strata_constrained` holds the answer to its schema (its
+  repairs never pick the opening either). Without the field, or with another `tool_choice`, the request is as before; a
+  value other than true or false is a 400, and so is the field with `strata_mcp`.
+- **What it can win, worked out from storyai's Q4O requests, not measured on the card:** seq 90 and 96 sent with seq
+  83's tools share all 22,723 tokens of seq 83, so both would resume from its entry at 22,528 instead of 5,120: 17,408
+  tokens fewer to read each, about 5.4 s each at seq 90's own rate (3,240 tokens a second). Their prompts grow by the
+  516 tokens of the tool list, which come from the cache.
+- **Measured on the card (2026-12-06, image p19, Qwen4 on the RTX 4090, 16 GB prefix cache, empty after the start,
+  phase 9 on):** Q4O's seq 83 sent with `max_tokens: 1` (as the warm-up), then seq 90 and 96 each as captured and
+  with seq 83's tools kept (`keep_test.py`, counts and hashes only). As captured, seq 90 read all 23,325 tokens (first
+  token at 7.54 s) and seq 96 resumed 5,120, as in Q4O (5.50 s). Kept, both resumed 22,528 from seq 83's entry: first
+  token at 0.71 and 0.75 s; 3.5 and 3.0 s in all, against 11.0 and 9.1 s. The model wrote no call in either
+  (`replaced` 0), and both answers ended with `stop`. Their texts differ from the captured ones, as the prompt does;
+  storyaiapp judges them.
+- **Not known yet:** how often the model writes a call when it sees the tools and may make none, and what a refused
+  call does to its answer. storyaiapp compares its answers. A refusal costs the one-token pass and the next pass's
+  read of the tokens after the entry (on the card, `strata_constrained`'s repairs cost 0 to 0.2 s an answer).
+- **Checked:** `terminal/serve/test_keep_tools.py`: the prompt is the one with the tools offered, token for token;
+  without the field (or false) `tool_choice: "none"` takes them out as before; with `"auto"` the field does nothing; a
+  call after some text is refused and the reply goes on with the model's next most likely token (one greedy one-token
+  pass); after text the end may take its place, before any text it may not; a call in the thinking is refused too; the
+  count rides on the last streamed chunk; with `strata_constrained` the schema still holds and a call opening inside a
+  string is refused; bad values and `strata_mcp` are a 400 before the engine is asked. `constrained.py`'s repair pass is
+  now a function both use (`probe`), with the same tests passing.
 
 ### Later, each only if the numbers ask for it
 

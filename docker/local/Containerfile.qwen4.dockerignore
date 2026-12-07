@@ -14,4 +14,5 @@
 !terminal/serve/value_probs.py
 !terminal/serve/constrained.py
 !terminal/serve/structured.py
+!terminal/serve/keep_tools.py
 !terminal/serve/server_parts/openai_api.py
