@@ -2458,8 +2458,8 @@ class StrataEngine:
                     if started is not None:
                         started()
                     phase = "solo"
-                    if not solo_again:                      # (the fork) STRATA_SLOT_TRACE; a request back from a slot keeps the slot it was read in (back=)
-                        slot_trace.note(cancel, slot="solo", why="solo")
+                    # (the fork) STRATA_SLOT_TRACE: a request back from a slot (back=), or a later pass of one read in a slot, keeps that slot
+                    slot_trace.note_unset(cancel, slot="solo", why="solo")
                     self._ctl_mode, self._ctl_result, self._yielded = "solo", None, None
                     self._ctl_erred = False
                     def others():

@@ -6,7 +6,9 @@ The story-engine fork (docs/STORY_ENGINE_PLAN.md, phase 1a: "a trace line per re
     [strata] trace: id=... slot=1 why=prefix held=24812 match=24790 prompt=25034 reused=24790 wait_ctl=0.0 wait_slot=0.0
                     first=1.42 out=212 finish=stop effort=low head=3f9a12c0 head1k=91bd02aa session=p1:story priority=- fixed=- back=0
 
-    slot       the batch slot it ran in, "solo" (the single request, slot 0 with the drafter), "-" (none)
+    slot       the batch slot it ran in, "solo" (the single request, slot 0 with the drafter), "-" (none).  A request
+               moved from the solo path into a slot shows that slot; one that goes back to the solo path (back=), and a
+               later pass of the request (a thinking budget's wrap-up), keep the slot it had
     why        how it got that slot: session (its session's own), prefix (the slot held the start of its prompt),
                empty, other (a slot holding something else), coalesced (read ahead with another request), solo
     held       tokens the slot held when it was chosen; match: how many of them begin the prompt
@@ -54,6 +56,14 @@ def note(cancel, **kw) -> None:
         except AttributeError:
             return
     t.update(kw)
+
+
+def note_unset(cancel, **kw) -> None:
+    """Record figures the request has none of yet (the first leg's slot: a later leg or pass keeps it)."""
+    if not ON or cancel is None:
+        return
+    t = getattr(cancel, "_strata_trace", None) or {}
+    note(cancel, **{k: v for k, v in kw.items() if k not in t})
 
 
 def ctx(cancel, prompt_tokens: int, max_new, context) -> None:

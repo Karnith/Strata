@@ -117,6 +117,21 @@ class TheLine(unittest.TestCase):
         self.assertIn(" slot=2 why=empty ", line)                     # the slot it was read in stays
         self.assertTrue(line.endswith(" back=1"))
 
+    def test_the_solo_path_never_replaces_a_slot_already_noted(self):
+        """generate_batched notes the solo path with note_unset: a request back from a slot (back=), or a later pass of
+        it (a thinking budget's wrap-up, a new generate call), keeps the slot it was read in."""
+        with mock.patch.object(slot_trace, "ON", True):
+            c = threading.Event()
+            slot_trace.note_unset(c, slot="solo", why="solo")         # a request that starts on the solo path
+            self.assertIn(" slot=solo why=solo ", slot_trace.line(c, PROMPT, {}, RECORD))
+            slot_trace.note(c, slot=1, why="session", held=9, match=9)   # moved into a slot: that slot
+            slot_trace.note_unset(c, slot="solo", why="solo")         # back on the solo path, or its next pass
+            self.assertIn(" slot=1 why=session held=9 match=9 ", slot_trace.line(c, PROMPT, {}, RECORD))
+        with mock.patch.object(slot_trace, "ON", False):
+            c = threading.Event()
+            slot_trace.note_unset(c, slot="solo")
+            self.assertFalse(hasattr(c, "_strata_trace"))
+
     def test_the_effort(self):
         self.assertEqual(slot_trace.effort_of({"reasoning_effort": "high"}), "high")
         self.assertEqual(slot_trace.effort_of({"chat_template_kwargs": {"reasoning_effort": "medium"}}), "medium")

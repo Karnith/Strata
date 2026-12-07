@@ -519,7 +519,8 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
   cache instead. The slot is stopped (`BSTOP`), and the solo path (GEN, slot 0) resumes the request from the entry its
   own read saved. It reads the rest of its prompt again (under 256 tokens), and what it has written. At most twice a
   request, and only with 32 tokens or more still allowed (upstream's limits). `slot_sessions.solo_again`.
-- **The trace** gets `back=N` at the end of its line: the moves back. `slot` stays the slot the request was read in.
+- **The trace** gets `back=N` at the end of its line: the moves back. `slot` stays the slot the request was read in,
+  also through a later pass of the request (a thinking budget's wrap-up).
 - **Checked:**
   - `terminal/serve/test_slot_sessions.py`: the switch needs phase 8, the cache and Qwen4. `_may_go_solo` keeps its
     rules (twice at most, 32 tokens left, not with pictures, not while another slot is busy or someone waits).
@@ -527,11 +528,25 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
     whose neighbour finished goes back to the solo path with the switch (a GEN after the BGENs), and stays in its slot
     without it.
   - `terminal/serve/test_slot_trace.py`: the `back` field.
-- **Estimate, not measured:** on the drafter, 1,300 tokens take about 7 s instead of 13. A move costs a cache restore
-  (about 0.1 s in phase 8) and reading again what the request has written, at about 2,300 tok/s (0.1 s for 250
-  tokens). After a restore the drafter keeps its old rows, which can lower its draft rate.
-- **Left off in the container** until storyaiapp's replay measures it:
-  `STRATA_Q4_SOLO_AGAIN=1 docker-compose -f docker-compose.qwen4.yml up -d` (an image with phase 9).
+- **Measured on the card (2026-12-06, RTX 4090, 3 slots, prefix cache 16 GB):** one of Q4K's kept notes' updates
+  (a prompt of 20,313 tokens, about 1,400 tokens out) sent 0.05 to 0.3 s after the check before it (2,383 tokens).
+  The check arrived first and held slot 0, so the update was read in slot 2. First its prompt alone (`max_tokens`
+  1), so both images resumed it at 20,224. Not streamed, the request's own sampling.
+
+  | | Image p15 (phase 9 off) | Image p16 (phase 9 on) |
+  |---|---|---|
+  | Updates | 3 | 5 that went back (`back=1`) |
+  | Where it decoded | slot 2: 1,418 to 1,425 tokens alone | slot 2 until the check ended (12 tokens beside it at most), then the solo path |
+  | Time | 14.2 to 14.6 s | 7.5 to 9.1 s |
+  | Speed (done line) | 100 to 108 tok/s | 163 to 171 tok/s |
+  | Per token | 10.0 ms | 6.2 ms (median) |
+
+  - The move: the engine resumed the update in slot 0 from the cache entry at 20,224, copying its cells
+    (`20224 copied`). One more update arrived after its check had ended and took the solo path at once: 8.5 s,
+    167 tok/s, about what the moved ones took.
+  - Not measured: a whole turn. storyaiapp's replay shows that.
+- **Left off in the container by default** (`STRATA_Q4_SOLO_AGAIN`, 0 in the compose file). On since 2026-12-06 16:37 for
+  storyaiapp's replay: `STRATA_Q4_SOLO_AGAIN=1 docker-compose -f docker-compose.qwen4.yml up -d` (image p16).
 
 ### The prefix cache's size: what its drops cost (Q4J and Q4K)
 
