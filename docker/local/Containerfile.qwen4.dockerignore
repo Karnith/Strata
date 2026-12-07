@@ -13,4 +13,5 @@
 !terminal/serve/error_text.py
 !terminal/serve/value_probs.py
 !terminal/serve/constrained.py
+!terminal/serve/structured.py
 !terminal/serve/server_parts/openai_api.py

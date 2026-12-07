@@ -6,9 +6,27 @@ silently retried or returned as successful structured output.
 `jsonschema` is optional (no new hard dependency of the server): json_object needs only the standard library, and
 json_schema is checked against its schema when the package is installed - without it, only that the answer is one
 JSON object, and the server says so once.
+
+The directive that asks for the format ends the first system message.  (The story-engine fork, docs/STORY_ENGINE_PLAN.md)
+`"strata_format_position": "end"` puts it at the end of the last message instead, when that is a user message: requests
+that share their first messages and differ in their schema then share those messages' tokens too, so a prefix cache can
+resume them.  Without the field (or with "start") the prompt is as before.
 """
 import json
 import threading
+
+FORMAT_POSITION = "strata_format_position"          # (the fork) "start" (the default) or "end"
+
+
+def format_at_end(req) -> bool:
+    """(The fork) The request asks for the format directive at the end of its last message.  A value other than "start"
+    or "end" is a 400 before anything is sent."""
+    pos = req.get(FORMAT_POSITION) if isinstance(req, dict) else None
+    if pos is None or pos == "start":
+        return False
+    if pos == "end":
+        return True
+    raise ValueError(f'{FORMAT_POSITION}: "start" (the default) or "end"')
 
 
 class StructuredOutputError(RuntimeError):
@@ -120,7 +138,10 @@ def _only_objects(node, root, refs=()):
     return isinstance(branches, list) and any(_only_objects(b, root, refs) for b in branches)
 
 
-def prepare_format(response_format, messages, with_tools=False):
+def prepare_format(response_format, messages, with_tools=False, at_end=False):
+    """The messages with the format directive, and the answer's validator (None: plain text).  `at_end` (the fork's
+    strata_format_position "end"): the directive ends the last message when that is a user message; otherwise it
+    ends the first system message, as without it."""
     if response_format is None:
         return messages, None
     if not isinstance(response_format, dict):
@@ -183,7 +204,13 @@ def prepare_format(response_format, messages, with_tools=False):
     if response_format.get("repair_latex_escapes") is True:
         validator = _Repairing(validator)
     messages = [dict(message) for message in messages]
-    if messages and messages[0].get("role") == "system":
+    if at_end and messages and messages[-1].get("role") == "user":
+        content = messages[-1].get("content") or ""
+        if isinstance(content, list):
+            messages[-1]["content"] = content + [{"type": "text", "text": "\n\n" + directive}]
+        else:
+            messages[-1]["content"] = content + "\n\n" + directive
+    elif messages and messages[0].get("role") == "system":
         content = messages[0].get("content") or ""
         if isinstance(content, list):
             messages[0]["content"] = content + [{"type": "text", "text": directive}]

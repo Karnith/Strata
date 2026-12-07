@@ -339,5 +339,75 @@ class Structured(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
 
 
+def first_difference(a, b):
+    return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+
+
+class FormatPosition(unittest.TestCase):
+    """(The story-engine fork) strata_format_position: "end" puts the format directive at the end of the last message,
+    so two requests that share their first messages and differ in their schema share those messages' tokens too."""
+
+    setUp, tearDown, request = Structured.setUp, Structured.tearDown, Structured.request
+    SITUATION = {"role": "user", "content": "The situation, the same for every question."}
+
+    def ask(self, schema_name, question, **kwargs):
+        fmt = {"type": "json_schema", "json_schema": {"name": schema_name, "schema": object_schema({schema_name: TEXT})}}
+        req = {"messages": [{"role": "system", "content": "Answer the questions."}, self.SITUATION,
+                            {"role": "user", "content": question}],
+               "response_format": fmt, "reasoning_effort": "none", **kwargs}
+        self.engine = self.svc.engine = MockEngine(self.tok, json.dumps({schema_name: "x"}), max_context=16384)
+        code, reply = self.request("/v1/chat/completions", req)
+        return code, reply, self.tok.decode(self.engine.last_prompt)
+
+    def test_end_shares_the_first_messages_and_puts_the_schema_after_the_question(self):
+        code, _, one = self.ask("mood", "How does she feel?", strata_format_position="end")
+        self.assertEqual(code, 200)
+        _, _, two = self.ask("place", "Where is he?", strata_format_position="end")
+        situation_end = one.index(self.SITUATION["content"]) + len(self.SITUATION["content"])
+        self.assertGreater(first_difference(one, two), situation_end)            # the system message and the situation: shared
+        self.assertLess(one.index("How does she feel?"), one.index("OUTPUT FORMAT REQUIREMENT"))
+        self.assertLess(one.index("OUTPUT FORMAT REQUIREMENT"), one.index('"mood"'))
+        self.assertNotIn("OUTPUT FORMAT REQUIREMENT", one[:situation_end])
+
+    def test_without_the_field_or_with_start_the_prompt_is_as_before(self):
+        _, _, before = self.ask("mood", "How does she feel?")
+        _, _, start = self.ask("mood", "How does she feel?", strata_format_position="start")
+        self.assertEqual(before, start)
+        self.assertLess(before.index("OUTPUT FORMAT REQUIREMENT"), before.index(self.SITUATION["content"]))
+        _, _, other = self.ask("place", "Where is he?")
+        self.assertLess(first_difference(before, other), before.index(self.SITUATION["content"]))   # the schema first: nothing after it shared
+
+    def test_a_bad_value_is_400_before_loading(self):
+        with mock.patch.object(self.svc, "load") as load:
+            for value in ("middle", True, 1, ""):
+                with self.subTest(value=value):
+                    code, reply, _ = self.ask("mood", "How does she feel?", strata_format_position=value)
+                    self.assertEqual(code, 400)
+                    self.assertIn("strata_format_position", reply["error"]["message"])
+            load.assert_not_called()
+
+    def test_where_it_goes(self):
+        fmt = {"type": "json_object"}
+        system, user = {"role": "system", "content": "S"}, {"role": "user", "content": "U"}
+        got, _ = structured.prepare_format(fmt, [system, user], at_end=True)
+        self.assertEqual(got[0], system)
+        self.assertTrue(got[1]["content"].startswith("U\n\nOUTPUT FORMAT REQUIREMENT"))
+        got, _ = structured.prepare_format(fmt, [user], at_end=True)             # no system message is added
+        self.assertEqual([m["role"] for m in got], ["user"])
+        parts = {"role": "user", "content": [{"type": "text", "text": "U"}]}
+        got, _ = structured.prepare_format(fmt, [system, parts], at_end=True)
+        self.assertEqual(got[1]["content"][0], {"type": "text", "text": "U"})
+        self.assertTrue(got[1]["content"][1]["text"].startswith("\n\nOUTPUT FORMAT REQUIREMENT"))
+        self.assertEqual(parts["content"], [{"type": "text", "text": "U"}])     # the caller's message is not changed
+        prefill = {"role": "assistant", "content": "{"}                          # a last message that is not the user's:
+        got, _ = structured.prepare_format(fmt, [system, user, prefill], at_end=True)   # the first system message, as before
+        self.assertEqual(got, structured.prepare_format(fmt, [system, user, prefill])[0])
+        self.assertIn("OUTPUT FORMAT REQUIREMENT", got[0]["content"])
+        for req, end in (({}, False), ({"strata_format_position": "start"}, False), ({"strata_format_position": "end"}, True)):
+            self.assertIs(structured.format_at_end(req), end)
+        with self.assertRaises(ValueError):
+            structured.format_at_end({"strata_format_position": "END"})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -682,6 +682,46 @@ again. Their runs counted them: Q4H 11 of 472 structured answers, Q4E 24.
   answer is valid, but the value put in is the best of the allowed, not the model's choice. `strata_value_probs`
   beside it shows how forced it was (`top_logprobs` against `allowed_top_logprobs`).
 
+### Where the format directive goes (`strata_format_position`)
+
+Why: storyaiapp's decisions now share their first two messages, `[system][situation]`, and differ in the questions
+after them (Q4L: 203 of 253 decisions). Their reuse stayed at about 5%. The server adds a directive for a
+`json_schema` answer ("OUTPUT FORMAT REQUIREMENT ... JSON Schema: {...}") to the end of the FIRST system message
+(`terminal/serve/structured.py`, the published behaviour). Each decision has its own schema, so two decisions differ
+from that point on, in front of the situation. Most pairs share 112 tokens: the effort header, storyai's system
+message and the start of the directive. The prefix cache saves on its 256-token grid, so nothing of that is an entry.
+
+- **Built (2026-12-06), opt-in per request:** `"strata_format_position": "end"` on `/v1/chat/completions` puts the
+  directive at the end of the LAST message instead, when that is a user message (text, or a list of parts: one more
+  text part). A last message that is not the user's (a prefilled answer, a tool result) keeps it in the first system
+  message, as without the field. `"start"` or no field: the prompt is byte for byte as before. Any other value is a 400
+  before anything is sent. The words of the directive do not change, only where they stand: after the questions.
+- **What it can win, worked out from storyai's own requests (Q4L, Q4N), not measured on the card:** each decision
+  rendered with the server's own template and Qwen4's tokenizer (`decision_prefix.py`, counts only). The cache entries
+  of the earlier decisions are taken at their marks on the 256 grid, and none is dropped (the real cache drops some).
+
+  | | Q4L | Q4N |
+  |---|---|---|
+  | Decisions (`:side`, effort none, `json_schema`) | 315 | 331 |
+  | Right after one with the same first two messages | 135 | 150 |
+  | Their shared tokens, today / at the end (mean) | 121 / 742 | 124 / 834 |
+  | Their tokens from the previous one's entry, today / at the end | 0.4% / 30.6% | 0.5% / 29.9% |
+  | All decisions, tokens from any earlier entry, today / at the end | 10.7% / 17.6% | 10.6% / 18.3% |
+  | Decisions that resume from an entry, today / at the end | 104 / 171 | 112 / 189 |
+  | Prompt reading saved a run at 0.32 ms a token | ~15 s | ~19 s |
+
+  Today's 10.7% come mostly from an earlier decision with the same schema and other messages (Q4L: 74 of the 104
+  resumes, 62,464 of their 71,680 tokens): the system message, the directive and the schema match. At the end, that
+  match is lost and the situation's is won, which is larger. A situation that with the system message stays under 256
+  tokens wins nothing (Q4L seq 8 to 9: 181 shared tokens).
+- **The cost of reading:** from 2,379 `:side` decisions at effort none that did not wait, the first token comes at
+  0.04 s plus 0.32 ms a token read (about 3,100 tokens a second).
+- **Checked:** `terminal/serve/test_structured.py` (`FormatPosition`): two requests with the same first messages and
+  different schemas share the system message and the situation; the directive follows the question; without the field
+  and with "start" the prompt is the same as before; bad values are a 400 before the model loads; list parts, no system
+  message, a prefilled last message. `structured.py` is now among the files the image copies (it was the published
+  file, unchanged, until this).
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.

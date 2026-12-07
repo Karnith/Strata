@@ -374,6 +374,7 @@ from serve import launch_identity  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
 from serve import lifeline  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, validated_json, extract_json  # noqa: E402
+from serve.structured import format_at_end  # noqa: E402   (the story-engine fork: strata_format_position)
 from serve import responses as responses_api  # noqa: E402
 from serve.responses import ResponsesError, error_body as responses_error_body  # noqa: E402
 from serve import images as images_api  # noqa: E402
@@ -6551,6 +6552,7 @@ class Service:
         error_text.check_request(req)                   # (the fork) ... and a bad strata_error_text
         value_probs.check_request(req)                  # (the fork) ... and a bad strata_value_probs
         constrained.check_request(req)                  # (the fork) ... and a bad strata_constrained
+        format_at_end(req)                              # (the fork) ... and a bad strata_format_position
         lp = req.get("loop_passes")
         if lp is None:
             return
@@ -9044,7 +9046,10 @@ def make_handler(svc: Service):
             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # as the Responses route: no tools are offered
                 tools = None
             force = svc.force_text(forced_call(req.get("tool_choice"), tools))      # a bad value is a 400 before anything is sent
-            messages, validator = prepare_format(req.get("response_format"), messages, with_tools=bool(tools))
+            # (the fork) strata_format_position "end": the directive ends the last message, so requests that share their first
+            # messages share their tokens too (serve/structured.py)
+            messages, validator = prepare_format(req.get("response_format"), messages, with_tools=bool(tools),
+                                                 at_end=format_at_end(req))
             if validator is not None and req.get("strata_mcp"):
                 raise ValueError("structured response_format with MCP is not supported")
             svc.load()
