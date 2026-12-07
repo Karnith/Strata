@@ -721,6 +721,14 @@ message and the start of the directive. The prefix cache saves on its 256-token 
   and with "start" the prompt is the same as before; bad values are a 400 before the model loads; list parts, no system
   message, a prefilled last message. `structured.py` is now among the files the image copies (it was the published
   file, unchanged, until this).
+- **Measured on the card (2026-12-06, image p18, Qwen4 on the RTX 4090, 16 GB prefix cache, cache empty after the
+  start):** Q4L's decisions seq 18, 19, 20 sent one after another as captured, then the same three with `"end"`
+  (`format_test.py`, counts and hashes only). As captured, 19 and 20 read their whole prompts (2,268 and 1,131 tokens):
+  first token at 0.80 and 0.63 s. With `"end"` both resumed from the entry at 768 that 18 left: 0.60 and 0.30 s. Then
+  seq 15 and 16 the same way: 16 read cold as captured (1.11 s in all), with `"end"` it resumed at 512 (0.81 s). The
+  answers (temperature 0, `strata_constrained` and `strata_value_probs` on) were the same with and without the field
+  in all five: equal hashes of the content, equal token counts, no replacement. Five decisions are not a measure of
+  quality: storyaiapp compares its own.
 
 ### Later, each only if the numbers ask for it
 
