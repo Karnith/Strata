@@ -681,6 +681,13 @@ again. Their runs counted them: Q4H 11 of 472 structured answers, Q4E 24.
   model wanted a name the list does not have); the fourth was the first token of a `graph_records` answer. Such an
   answer is valid, but the value put in is the best of the allowed, not the model's choice. `strata_value_probs`
   beside it shows how forced it was (`top_logprobs` against `allowed_top_logprobs`).
+- **In play (Q4O on p18, Q4P on p19; the trace's `fixed`, paired with storyaiapp's requests by schema name):**
+  decisions had a repair in 3 of 276 answers (Q4O) and 1 of 274 (Q4P). The `graph` and `graph_records` steps had their
+  first token replaced in nearly every answer in both runs (Q4O 18 of 21 with 1 and 2 with 2; Q4P 19 of 21 with 1),
+  with the directive at the end (Q4O) and at the start (Q4P). One Q4P `graph_records` answer (seq 204, 6,922 prompt
+  tokens) had 13 repairs: token 1, then 12 between tokens 183 and 232, then none until it reached its `max_tokens` of
+  3,000 (finish `length`: storyaiapp's 502 at 22:32:03 PST). In Q4O the longest `graph_records` answer was 1,090
+  tokens. Whether it repeated itself after the repairs cannot be read from counts; storyaiapp's saved answer shows it.
 
 ### Where the format directive goes (`strata_format_position`)
 
@@ -769,8 +776,25 @@ server takes the tools out of the prompt for it (the published behaviour, as the
   token at 0.71 and 0.75 s; 3.5 and 3.0 s in all, against 11.0 and 9.1 s. The model wrote no call in either
   (`replaced` 0), and both answers ended with `stop`. Their texts differ from the captured ones, as the prompt does;
   storyaiapp judges them.
-- **Not known yet:** how often the model writes a call when it sees the tools and may make none, and what a refused
-  call does to its answer. storyaiapp compares its answers. A refusal costs the one-token pass and the next pass's
+- **Measured in play (Q4P, 2026-12-06 22:23-22:39 PST, image p19, the same card and settings; the server's trace
+  paired with storyaiapp's 423 captured requests by prompt length and head hashes, all 423 paired, counts only):**
+  storyaiapp sent the field on her mind's final rounds and repairs, 8 calls. They resumed 95.8% of their 212,570 prompt
+  tokens, first token at 0.06 to 0.69 s (median 0.61 s). In Q4O (p18) her mind's 22 calls without tools resumed 68.1%
+  (median 2.08 s). The model wrote no call in any of the 8 (`fixed=0`, no repair line in the log). Her mind's calls
+  with tools and the kept ones together resumed 91.3% of 975,072 tokens (Q4O: 81.1%); all of the run's calls 63.6% of
+  2,263,365 (Q4O: 58.3%). Only the run's first mind call read cold (seq 9: 4,864 of 25,591 resumed, 6.26 s); after the
+  chapter's warm-up the next mind call resumed 18,176 of 23,016. The cache was full from 22:29 on and then dropped 30 to
+  50 entries a minute; 2 lookups lost their entry to a drop (1,024 tokens read again), and no save was refused.
+- **Left in Q4P:** another step of the story session without tools (`max_tokens` 2012, 10 calls) shares all but its
+  last two messages with the mind call before it. It resumes from its own call of the turn before: about 2,000 tokens
+  read, first token at 0.7 to 1.4 s. On the first turn of a chapter there is none: seq 35 read 17,600 tokens (6.17 s)
+  and seq 143 read 14,571 (4.24 s). Worked out from the requests, not measured: sent with the mind's tools kept, those
+  two would read 2,244 and 2,031 tokens, and the other eight the same as now (`keep_whatif2.py`; its cache model gives
+  the trace's own numbers for 13 of the 14 calls without tools, and the 14th resumed from the card test's entries). The
+  step with `max_tokens` 1212 (4 calls) would read more with the tools (seq 96: 7,264 against 6,492 tokens).
+- **Not known yet:** how often the model writes a call when it sees the tools and may make none: 0 in 10 calls so far
+  (2 on the card, 8 in Q4P), too few to call it rare. What a refused call does to its answer is unknown, because none
+  has been refused yet. storyaiapp compares its answers. A refusal costs the one-token pass and the next pass's
   read of the tokens after the entry (on the card, `strata_constrained`'s repairs cost 0 to 0.2 s an answer).
 - **Checked:** `terminal/serve/test_keep_tools.py`: the prompt is the one with the tools offered, token for token;
   without the field (or false) `tool_choice: "none"` takes them out as before; with `"auto"` the field does nothing; a
