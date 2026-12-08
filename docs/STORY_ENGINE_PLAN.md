@@ -964,8 +964,16 @@ Problems 9 and 13 are watched, not built for. Phase 0 tells whether Qwen4 has th
     `drafts=accepted/offered`. Image p23, checked on the card: temperature-0 answers and speed as p22's. Drafts accepted
     on neutral prompts: 74 and 77% (a short plan), 98% (the speed test's 300 tokens: very predictable text, hence its
     252 tok/s), 0/0 in batch slots.
-  - `local-qwen4-35b` moves to the branch (a fast-forward) once p22 has passed on the card and in storyaiapp's replay.
-    Until then p21 (`localhost/strata-qwen4:0.2.28-fork-p21`, branch `local-qwen4-35b`) is the way back.
+  - The whole check (`tools/check`'s steps, 2026-12-08). The Python steps ran in a `python:3.12-slim` container with
+    the tree mounted read-only (on Windows py-tests runs out of its hour). py-tests 17 failed of 6,154, py-serve 3 of
+    2,911, py-tools 2 of 2,678. 18 of them fail the same way on an export of upstream main; the other 2 passed on
+    both trees the second time (timing). With git, curl, procps and pciutils installed, 3 are left, the same on both
+    trees (running as root). host-typecheck, host-test (2,598 passed) and host-build passed in a `node:24` container on
+    a clone of the branch (the host needs Node 24.12 or later). snapshot 80 passed, docs 7 of 7, app-gate 7 of 7.
+    cmake-cpu in a Debian container: all 494 targets built, 208 tests, none failed. py-optional did not run (it needs
+    torch), and the fork has not changed its folders.
+  - `local-qwen4-35b` was fast-forwarded to the branch on 2026-12-08 after the whole check and storyaiapp's verdict on
+    p22. The way back is p21 (`localhost/strata-qwen4:0.2.28-fork-p21`, commit 74b6c738c).
 - If this becomes its own project for others: its own name with credit to Strata (MIT), a stated scope (NVIDIA,
   Linux and WSL, Docker), and upstream's update feed switched off or pointed at our own builds.
 
