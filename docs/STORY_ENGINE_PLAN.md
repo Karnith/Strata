@@ -921,6 +921,51 @@ Problems 9 and 13 are watched, not built for. Phase 0 tells whether Qwen4 has th
   (`localhost/strata-qwen4:0.2.28`) and stops when the base's `server.py` is another; `docker-compose.qwen4.yml` sets
   `STRATA_UPDATE_FEED` to a folder that does not exist, so a start reads no feed and runs the pinned engine. The
   cleanup's disregard of the pin is upstream's (`strata_control/shape_engine.py`, `_prune`), not reported yet.
+- **The sync to 0.2.29 (2026-12-08), on branch `sync-0.2.29`.** Two merges of `main`: v0.2.29 (364 commits since the
+  fork's base), then the 62 Intel Arc commits after it (Control 0.1.78; engine version 0.1.78, Qwen4's CUDA engine
+  unchanged by them). Four conflicts, all in Qwen4's engine (`q4_attn.cu/.hpp`, `q4_mixers_fn.cu`, `q4_serve.hpp`),
+  each side kept. Upstream's new paths and how they meet the fork's:
+  - Its NVIDIA paths for RTX 50 cards (`STRATA_NV_Q4` / `STRATA_BW_Q4`, `q4_bw.hpp`) are compiled in only with
+    `-DQ4LITE_BW_Q4=ON`; the fork's build leaves it off. That keeps out their fifth KV pool (an elastic `ix_pooled`),
+    which the prefix cache does not copy. Off, every card runs the stock path.
+  - Its device-side pick (`dev_pick`) and the Strix Halo radix arena run only in halo mode. A request with logprobs
+    never takes `dev_pick`, and neither DFlash2 nor MTP drafts for it.
+  - Image p22 builds on `ghcr.io/niko1221/strata:0.2.29-cuda13` named by its digest. Its 212 Python files are
+    v0.2.29's; of the files the fork copies, only `server.py` differs from them beyond the fork's changes, by five
+    lines that run on Intel (sycl) only. The fork's engine is 0.1.78-local, built for sm_89.
+  - p22's first start fetched Qwen's new draft layer (2026-12-07), `Qwen4-35B-A3B-MTP.strata`, 375 MB, as the
+    0.2.29 release says: 0.2.29's catalog has its checksum, and the engine starts with it. The rest of the start
+    matches p21's: 17,362 of 18,640 MiB of experts on the card (p21: 17,376), mixers state 580.8 MiB for 3 slots.
+  - Checked on the card (p22, RTX 4090, 2026-12-08), each once:
+    - Prefix cache: a 4,726-token prompt resumed at 4,608 tokens in another slot.
+    - Logprobs: all checks pass. One check still expected `max_tokens` 8 with logprobs to be a 400 (phase 3); since
+      `strata_value_probs` it is a 200 with an entry per token (the engine writes a batch slot's later tokens'
+      logprobs), and the check now asks for that: 7 entries for 8 tokens, the eighth the end of the turn.
+    - `strata_thinking`, `strata_error_text`, sessions and priority: as on p20/p21.
+    - Phase 8/9: requests alone take the single-request path; a request left alone goes back to it (`back=1`).
+    - `strata_keep_tools` on Q4O's mind and two follow-ups: 22,528 tokens reused, 0 replaced, 2.6 and 3.3 s against
+      9.4 and 10.0 s as captured.
+    - `strata_constrained` and `strata_value_probs` on a made-up decision: the same replacement at the same logprob.
+    - Decode steps (recreated with 4, then back to 1): 23–24 tok/s during a marked read, against 8 unmarked (phase 7:
+      23).
+  - Speed, one run each on p22: a request alone 252 tok/s (185 and 196 on 0.2.28, same test and prompt), three at once
+    60–62 each (as before). Most likely the new draft layer; not measured apart from the engine.
+  - Answers at temperature 0 match p20's (the published 0.2.28 engine) byte for byte, except a reply whose thinking
+    a budget of 64 cut. Its answer differs from p20's but reads right, and is the same alone (single path, MTP) and
+    beside another request (batch slot): the difference is the engine build's, not a path of the fork's.
+  - storyaiapp's Q6J on p22 (2026-12-08 12:17-12:34 PST, against Q6I on p21): all 10 turns, no 502; median turn
+    97.5 s (86.8) with about 40% more work; reuse as before; chapters 179 tok/s (163), notes update 200 (186), narrator
+    158 (157). Their verdict: keep p22. The 23 keep calls replaced nothing (`fixed=0`); 42 constrained calls had a fix.
+  - **The drafter's counts (p23).** storyai asked for the drafter's acceptance by kind of call. In an engine with
+    several slots, upstream's single-request path (`q4_serve_batch.hpp`, since `--parallel` came) drafts with MTP but
+    gives the decoder no statistics and writes `0 0` for the drafts in its DONE line. So Qwen4 with slots never
+    reported drafts: every record of Q6J says 0 of 0, and those minutes cannot be told apart. The fork's engine now
+    counts them as the single-slot loop does (host counters, no GPU wait, the same tokens), and the trace line ends with
+    `drafts=accepted/offered`. Image p23, checked on the card: temperature-0 answers and speed as p22's. Drafts accepted
+    on neutral prompts: 74 and 77% (a short plan), 98% (the speed test's 300 tokens: very predictable text, hence its
+    252 tok/s), 0/0 in batch slots.
+  - `local-qwen4-35b` moves to the branch (a fast-forward) once p22 has passed on the card and in storyaiapp's replay.
+    Until then p21 (`localhost/strata-qwen4:0.2.28-fork-p21`, branch `local-qwen4-35b`) is the way back.
 - If this becomes its own project for others: its own name with credit to Strata (MIT), a stated scope (NVIDIA,
   Linux and WSL, Docker), and upstream's update feed switched off or pointed at our own builds.
 
