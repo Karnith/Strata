@@ -29,6 +29,8 @@ The story-engine fork (docs/STORY_ENGINE_PLAN.md, phase 1a: "a trace line per re
     back       the times it went from a batch slot back to the single request's path once left alone (an engine with a
                slot cache, or Qwen4 with STRATA_Q4_SOLO_AGAIN; serve/slot_sessions.py phase 9).  `slot` stays the
                slot it was read in; its tokens after the move are the single path's
+    drafts     the MTP drafter's draft tokens "accepted/offered" over the request ("-": the engine reported none). On
+               Qwen4 a fork-built strata-q4-lite reports them from the single request's path in a --parallel engine too
 
 Only counts, times and hashes: a trace can be shared without sharing a story.  Nothing here changes what is served.
 """
@@ -107,6 +109,13 @@ def why(engine, slot: int, prompt, session) -> dict:
     return {"slot": slot, "why": reason, "held": len(held), "match": match}
 
 
+def drafts_of(record: dict) -> str:
+    """The MTP drafter's work on the request, "accepted/offered" draft tokens from the engine's DONE lines; "-" when the
+    engine said nothing.  0/0: no drafting (a batch slot, or logprobs)."""
+    off, acc = record.get("drafts_offered"), record.get("drafts_accepted")
+    return "-" if off is None or acc is None else f"{int(acc)}/{int(off)}"
+
+
 def effort_of(sampling) -> str:
     if not isinstance(sampling, dict):
         return "-"
@@ -138,5 +147,6 @@ def line(cancel, ids, sampling, record: dict) -> str | None:
         ("session", sampling.get("strata_session") or "-"),
         ("priority", "background" if sampling.get("strata_priority") == "background" else "-"),
         ("fixed", t.get("fixed", "-")), ("back", t.get("back", 0)),
+        ("drafts", drafts_of(record)),
     ]
     return "[strata] trace: " + " ".join(f"{k}={num(v)}" for k, v in fields)

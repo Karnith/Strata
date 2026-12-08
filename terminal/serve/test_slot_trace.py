@@ -107,15 +107,22 @@ class TheLine(unittest.TestCase):
             slot_trace.count(c, "alone")
             self.assertFalse(hasattr(c, "_strata_trace"))
 
-    def test_the_moves_back_to_the_solo_path_last(self):
+    def test_the_moves_back_to_the_solo_path_then_the_drafts_last(self):
         with mock.patch.object(slot_trace, "ON", True):
-            self.assertTrue(slot_trace.line(threading.Event(), PROMPT, {}, RECORD).endswith(" fixed=- back=0"))
+            self.assertTrue(slot_trace.line(threading.Event(), PROMPT, {}, RECORD).endswith(" fixed=- back=0 drafts=-"))
             c = threading.Event()
             slot_trace.note(c, slot=2, why="empty")
             slot_trace.note(c, back=1)
             line = slot_trace.line(c, PROMPT, {}, RECORD)
         self.assertIn(" slot=2 why=empty ", line)                     # the slot it was read in stays
-        self.assertTrue(line.endswith(" back=1"))
+        self.assertTrue(line.endswith(" back=1 drafts=-"))
+
+    def test_the_drafts_accepted_of_offered(self):
+        with mock.patch.object(slot_trace, "ON", True):
+            line = slot_trace.line(threading.Event(), PROMPT, {}, {**RECORD, "drafts_offered": 120, "drafts_accepted": 90})
+            self.assertTrue(line.endswith(" drafts=90/120"))
+            line = slot_trace.line(threading.Event(), PROMPT, {}, {**RECORD, "drafts_offered": 0, "drafts_accepted": 0})
+            self.assertTrue(line.endswith(" drafts=0/0"))                # no drafting (a batch slot)
 
     def test_the_solo_path_never_replaces_a_slot_already_noted(self):
         """generate_batched notes the solo path with note_unset: a request back from a slot (back=), or a later pass of

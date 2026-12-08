@@ -132,6 +132,8 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             return 0;
         }
         int made = 0;
+        long spec_offered = 0, spec_accepted = 0;   // (story-engine fork) the drafts for DONE, counted as the single-slot loop counts them
+        SpecStats sstats;
         const char* finish = "length";
         const double t1 = now_s();
         while (made < limit) {
@@ -158,10 +160,12 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
                                       if (in.stop.load()) { finish = "cancel"; return false; }
                                       return true;
                                   },
-                                  [&]() { if (in.stop.load()) { finish = "cancel"; return true; } return false; }, nullptr, end, err)) {
+                                  [&]() { if (in.stop.load()) { finish = "cancel"; return true; } return false; }, &sstats, end, err)) {
                     proto("ERR mtp: %s", err.c_str());
                     return 1;
                 }
+                for (int j = 0; j < 8; ++j) { spec_offered += sstats.tried[j]; spec_accepted += sstats.accepted[j]; }   // (story-engine fork) as q4_serve.hpp
+                spec_offered += sstats.ext_drafted; spec_accepted += sstats.ext_accepted;
                 s.fed = E.pos();
                 if (end != SpecDecoder::DecodeEnd::NeedPlain) break;
                 if (!E.forward(&s.tok.back(), 1, 1, &lg, err)) { proto("ERR forward: %s", err.c_str()); return 1; }
@@ -175,7 +179,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.reset(); if (spec) spec->reset(); ck[0].clear(); }
         proto("STAT prefetch_hit=0 h2d_mb_per_tok=%.2f ssd_mb_per_tok=0 decode_tps=%.2f prefill_tps=%.1f", cfg.h2d_mb_per_tok, made > 1 ? (made - 1) / std::max(1e-9, decode_ms / 1000.0) : 0.0,
               T0 - start > 0 ? (T0 - start) / std::max(1e-9, prompt_ms / 1000.0) : 0.0);
-        proto("DONE %d %d %.1f %.1f %s 0 0 %d 0 0", made, T0, prompt_ms, decode_ms, finish, start);
+        proto("DONE %d %d %.1f %.1f %s %ld %ld %d 0 0", made, T0, prompt_ms, decode_ms, finish, spec_accepted, spec_offered, start);
         return 0;
     };
 
