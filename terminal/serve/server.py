@@ -353,6 +353,7 @@ from serve import error_text  # noqa: E402   (the story-engine fork: strata_erro
 from serve import value_probs  # noqa: E402   (the story-engine fork: strata_value_probs)
 from serve import constrained  # noqa: E402   (the story-engine fork: strata_constrained)
 from serve import keep_tools  # noqa: E402   (the story-engine fork: strata_keep_tools)
+from serve import thinking_report  # noqa: E402   (the story-engine fork: strata_thinking)
 from serve import slot_trace  # noqa: E402   (the story-engine fork: STRATA_SLOT_TRACE)
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
@@ -6553,6 +6554,7 @@ class Service:
         error_text.check_request(req)                   # (the fork) ... and a bad strata_error_text
         value_probs.check_request(req)                  # (the fork) ... and a bad strata_value_probs
         constrained.check_request(req)                  # (the fork) ... and a bad strata_constrained
+        thinking_report.check_request(req)              # (the fork) ... and a bad strata_thinking
         format_at_end(req)                              # (the fork) ... and a bad strata_format_position
         lp = req.get("loop_passes")
         if lp is None:
@@ -6623,6 +6625,7 @@ class Service:
                     print(f"[strata] thinking capped at {max_new - reserve} of max_tokens {max_new} to leave room for "
                           f"the answer (budget {budget})", flush=True)
                 budget = max(1, max_new - reserve)
+        budget_applied = budget                         # (the fork) strata_thinking reports it (serve/thinking_report.py)
         parser = self.parser_cls(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
                                  recover=self.tool_call_recovery, declared_only=declared_only,
                                  deferred=deferred or self.undeclared_tool_calls == "call")   # #4622: opt-in, as for a deferred tool
@@ -7388,6 +7391,10 @@ class Service:
             done["tool_markup_retry"] = markup_retried
         if con is not None:
             done["constrained"] = con.choice_fields()    # (the fork) strata_constrained / strata_keep_tools: the choice's fields
+        if getattr(cancel, "_strata_thinking", False):   # (the fork) strata_thinking: what the thinking did
+            done["thinking_report"] = thinking_report.report(
+                thinking_n, budget_applied, wraps,
+                getattr(parser, "state", None) in ("reasoning", "rcall") or bool(getattr(parser, "reasoning_now", False)))
         if declared:
             # strata_unread_tool_markup (GUI-C-1116 reads it): the reply the client got ends in tool-call markup that is
             # no call and is not one of strata_rejected_tool_calls' (a declared name's block that does not read, a cut one)
@@ -7644,6 +7651,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
                 last["strata_unread_tool_markup"] = x["unread_tool_markup"]
             if x.get("constrained") is not None:      # (the fork) strata_constrained / strata_keep_tools: the tokens replaced
                 last["choices"][0].update(x["constrained"])   # (serve/constrained.py, serve/keep_tools.py)
+            if x.get("thinking_report") is not None:  # (the fork) strata_thinking (serve/thinking_report.py)
+                last["choices"][0].update(x["thinking_report"])
             yield last
     if not answered_done and not cancel.is_set():
         # Every admitted request ends with a "done" event that carries its finish reason. A run that simply stopped (a 200 with one chunk and no
@@ -9109,6 +9118,8 @@ def make_handler(svc: Service):
             if shown:                                        # (the fork) strata_keep_tools: the reply opens no call
                 cancel._strata_constraint = keep_tools.NoCalls(keep_tools.opening_ids(svc.tok), svc.tok, svc.stop_ids,
                                                                req.get("seed"), inner=getattr(cancel, "_strata_constraint", None))
+            if thinking_report.asked(req):                   # (the fork) strata_thinking: the thinking's report
+                cancel._strata_thinking = True
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
             ids, thinking, max_new = svc.prepare(messages, shown or tools, kw, max_new, force=force, req=req, cancel=cancel)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))

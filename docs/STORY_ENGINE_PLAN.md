@@ -804,6 +804,76 @@ server takes the tools out of the prompt for it (the published behaviour, as the
   string is refused; bad values and `strata_mcp` are a 400 before the engine is asked. `constrained.py`'s repair pass is
   now a function both use (`probe`), with the same tests passing.
 
+### The thinking's report (`strata_thinking`)
+
+Why: storyaiapp saw the narrator's plan run on into its reply once in 34 turns (budget 700) and wants to know when a
+budget cut the thinking. At the budget the server closes the thinking itself: it adds a wrap-up ("I have thought about
+this long enough; time to give my answer." and `</think>`, 18 tokens on Qwen4) and lets the model answer from there.
+Nothing in the response said so. `usage.completion_tokens_details.reasoning_tokens` counts the thinking with the
+wrap-up, but the budget the server applies is not always the request's: without a budget of its own and with
+`max_tokens` from 1024 on, the server sets one so the answer keeps a quarter of `max_tokens`, at least 512 and at most
+half ("answer room"); a budget that leaves the answer less is cut down the same way. In Q4P (the server's log paired
+with the 423 requests, counts only) the budget closed the thinking far more often than the run-on shows:
+
+| Calls (Q4P) | Budget | `max_tokens` | Thinking closed by the budget |
+|---|---|---|---|
+| The narrator, effort low | 700 | 1,900 | 12 of 14 |
+| The story step after the mind, effort medium | 512 | 2,012 | 10 of 10 |
+| Her mind, effort medium | 1,536 | 2,636 | 4 of 30 |
+| The narrator, effort low | 512 | 1,536 | 2 of 7 |
+| The narrator, effort low | 1,024 | 2,048 | 1 of 4 |
+| Side calls at effort low, no budget of their own | 536 (the answer room's) | 1,048 | 1 of 8 |
+
+- **Built (2026-12-08), opt-in per request:** `"strata_thinking": true` on `/v1/chat/completions` adds
+  `"strata_thinking": {"tokens": N, "budget": B, "ended": E}` to the choice (on the last chunk when streamed,
+  `terminal/serve/thinking_report.py`). `tokens` is the count `reasoning_tokens` gives. `budget` is the budget the
+  server applied, after its own changes (null: none). `ended` is `"model"` (the model closed its thinking),
+  `"budget"` (the server closed it at the budget, and the model answered after the wrap-up), `"unfinished"` (the reply
+  ended inside the thinking: `max_tokens`, a stop, a cancel) or null (no thinking). Only counts. Without the field, or
+  with false, the response is as before; another value is a 400 before the engine is asked. Not taken by
+  `/v1/responses` or `/v1/messages`.
+- **Checked:** `terminal/serve/test_thinking_report.py`: no key without the field; the model closing its thinking;
+  the budget closing it (the reply and the usage the same as without the field); a budget never reached; a budget the
+  server cut down to fit `max_tokens` and the answer room's budget, each reported as applied; a reply ending inside
+  its thinking; no thinking; streamed; bad values.
+- **Measured on the card (2026-12-08, image p20, serving since 10:29 PST, Qwen4 on the RTX 4090, phase 9 on):** a
+  neutral prompt at effort low, temperature 0 (`thinking_test.py`, counts and hashes only). With a budget of 64 the
+  report said `{"tokens": 81, "budget": 64, "ended": "budget"}`: on Qwen4 a closed thinking counts its budget and 17
+  tokens of the wrap-up. The same request without the field gave the same answer (equal hash, 253 tokens) and no key.
+  With a budget of 1,000 the model closed its thinking at 114 tokens (`"model"`); without a budget and with
+  `max_tokens` 1,100 the report gave the answer room's 588. Streamed, the report came once, on the last chunk. Effort
+  none: 0 tokens, `ended` null. `max_tokens` 40: `"unfinished"`, finish `length`. `"yes"`: a 400.
+
+### A fourth slot, uneven slots and two requests at once on Qwen4 (storyaiapp's questions, 2026-12-08)
+
+From the engine's own start lines (p19, RTX 4090, Balanced, 3 slots of 49,152, int8 KV) and its source; nothing here
+was measured with 4 slots.
+
+- **The KV cache is not reserved per slot.** Each slot has its own pools, reserved only as address space for the full
+  context; card memory is mapped as far as the slot's prompt and answer reach, 10.9 KiB a token (0.51 GiB for a full
+  slot, the start line's "0.51 GiB mapped ... virtual"). Each step of growth takes the coldest experts off the card
+  into pinned RAM ("KV grows to N cells ... taken from the experts"); a slot's new context gives them back. A slot
+  holding a 4,000-token check maps about 43 MiB, one holding a 25,000-token narrator prompt about 266 MiB.
+- **A fourth slot's fixed cost on the card:** its recurrent state, 193 MiB (the start line's 579.5 MiB for 3), and
+  the 300 MiB the engine keeps free for each slot beyond the first when the MTP drafter is on (`q4_mtp_reserve.hpp`:
+  1,747 MiB at 3 slots, 2,047 at 4). About 0.5 GiB, taken from the experts on the card: 17,376 of 18,640 MiB today
+  (92.2%), about 16,880 (90.6%) with 4. How much slower that makes each reply is not measured.
+- **The context per slot is a ceiling, not an allocation.** Keeping the total fixed (4 slots of 36,864) saves only
+  the drafter's 17 MiB. The engine takes one `--max-ctx` for every slot: uneven slots do not exist, and with memory
+  following each slot's own tokens they would change only the longest prompt a slot accepts.
+- **What a fourth slot could save:** in Q4P, 20 of 423 requests waited for a free slot, 19.5 s in all (19 of them
+  side calls at effort none, waiting 0.01 to 5.3 s; one story call 5.1 s). Strata's own rule (`qwen4_family.parallel_default`, computed,
+  not measured) gives 4 slots on a 24 GB card up to 40K a slot and 3 from 44K, because it counts every slot's full KV.
+- **Two at once against three (storyaiapp's 350-word test: 94, 94 and 123 words a second in all):** a request alone
+  takes the single-request path with the MTP drafter, about 160 tok/s (phase 8: 154 to 205). With two or more at once
+  the drafter stops (the engine drafts only for the single request) and each request is a row of a batch step: one row
+  alone in a batch slot makes about 100 tok/s (phase 8), so two rows at half the solo speed each are about 1.6 times
+  one row. The batch's gain over one row and the drafter's gain over one row are about the same, so two at once break
+  even. Three rows go past the drafter: 1.31 times in storyaiapp's test. Every row picks its own experts, so a batch
+  step reads more experts with each row, and some of them sit in RAM (7.8%); a step costs more with each row than it
+  would on a dense model. Two at once batching like three needs the drafter in batch steps (problem 8 below; the
+  engine refuses a draft window in a batch step today).
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.

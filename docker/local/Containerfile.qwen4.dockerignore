@@ -15,4 +15,5 @@
 !terminal/serve/constrained.py
 !terminal/serve/structured.py
 !terminal/serve/keep_tools.py
+!terminal/serve/thinking_report.py
 !terminal/serve/server_parts/openai_api.py

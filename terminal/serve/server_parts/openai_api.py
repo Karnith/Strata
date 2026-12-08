@@ -204,8 +204,8 @@ def openai_collect(chunks) -> dict:
            "usage": last["usage"]}
     if value_probs is not None:
         out["choices"][0]["strata_value_probs"] = value_probs
-    for key in ("strata_constrained", "strata_keep_tools"):   # (the story-engine fork) strata_constrained / strata_keep_tools:
-        if key in last["choices"][0]:                         # what was replaced
+    for key in ("strata_constrained", "strata_keep_tools", "strata_thinking"):   # (the story-engine fork) strata_constrained /
+        if key in last["choices"][0]:                         # strata_keep_tools: what was replaced; strata_thinking: the thinking's report
             out["choices"][0][key] = last["choices"][0][key]
     if lps:
         out["choices"][0]["logprobs"] = {"content": lps.get("content", []), "refusal": None, **(
