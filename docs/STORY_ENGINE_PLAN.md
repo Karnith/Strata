@@ -874,6 +874,43 @@ was measured with 4 slots.
   would on a dense model. Two at once batching like three needs the drafter in batch steps (problem 8 below; the
   engine refuses a draft window in a batch step today).
 
+### Drafting beside other requests on Qwen4 (problem 8): what it would take (not started)
+
+Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing built or measured).
+
+- **Why the drafter stops.** The engine was built with one drafter for one sequence:
+  - `q4_serve_batch.hpp`: "MTP (when loaded) runs for the single request only (the drafter holds one sequence)". The
+    single request's path (GEN) runs only while no batch slot decodes.
+  - `q4_engine.cu`, `forward_spec`: "speculative windows run in slot 0 only". `forward_batch` refuses to run while
+    a window is open.
+  - `q4_mixers_fn.cu`: "slots 1.. need no verify buffers (MTP runs in slot 0 only)". A draft that turns out wrong has
+    to be undone. The 30 recurrent (GDN) layers keep a running state, not a list of tokens, so undoing means keeping
+    the state from before the draft. Only slot 0 has the buffers for that. The 10 attention layers also have to take
+    back the indexer's tail (`q4_attn.hpp`).
+- **The model to copy.** Strata's main engine has `--batch-mtp` (`BATCHING.md`). Each slot gets a drafter that
+  shares the solo drafter's weights and owns only its K/V ring and buffers (about 50 MiB each there). A batch step
+  carries two rows per slot, its token and one proposal. The slot keeps one or two tokens.
+- **What it would take here:**
+  1. A drafter state per slot: the MTP layer's K/V ring and hidden buffers, with the weights shared.
+  2. Verify buffers per slot in the GDN and attention layers, sized for a two-row window, not the solo path's wide
+     windows.
+  3. A batch step whose rows are each slot's token plus its proposal. The projections run once over all rows (as
+     today); the recurrences run per slot over two steps and keep the state after the first.
+  4. A commit per slot (keep one or two tokens), then a drafter refresh per slot.
+  5. The serve loop's batch step writes one or two `BT` tokens per slot. Logprobs, the prefix cache's saves (which
+     refuse an open window) and the slot hand-back of phases 8 and 9 have to agree with it.
+  6. The memory reserve (`q4_mtp_reserve.hpp`) grows per slot, taken from the experts on the card.
+- **The gain is not certain.** On the main engine `--batch-mtp` measured +15% (2 RTX 3080, two streams, experts not
+  all on the cards), +31-39% (RTX PRO 5000, one card, 2-4 clients) and -22% (2 R9700, every expert on the cards).
+  Each proposal row picks its own experts, so a step reads more of them. Our acceptance also differs by kind: about
+  half at temperature 0.7 on prose, three quarters on a plan at temperature 0 (p23's first readings).
+- **How to measure it.** storyaiapp's 350-word test with one, two and three at once (94, 94 and 123 words a second
+  today), and a replay's turn times. It would pay where two requests overlap. Phases 8 and 9, which move a lone
+  request back to the drafter, would matter less.
+- **Size.** A large engine change: CUDA kernels in the batch path, the recurrent layers' verify, the serve loop, and
+  the HIP build if it is kept. Worth building only if storyaiapp's overlaps or a two-slot coding container
+  (`CODING_CONTAINER_PLAN.md`) show the time is there.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.
@@ -894,7 +931,8 @@ was measured with 4 slots.
   - Checked by `terminal/serve/test_error_text.py`: without the field the 502 is as before; with it, both ways; the
     monitor's records hold the error but not the text; false and a good answer change nothing.
   - Not taken by `/v1/responses` or `/v1/messages`.
-- MTP drafting with several requests at once on Qwen4 (problem 8). Hard.
+- MTP drafting with several requests at once on Qwen4 (problem 8). Hard. What it would take: "Drafting beside other
+  requests on Qwen4" above.
 - Warming the expert cache after a start (problem 12).
 - `BYIELD` in Qwen4's engine: a long prompt read gives way at a chunk boundary to a waiting request, as the Strata
   engine's does (problem 7). Then a foreground request would not wait for a background read already under way.
