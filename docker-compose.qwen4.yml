@@ -27,7 +27,9 @@ services:
       context: .
       dockerfile: docker/local/Containerfile.qwen4
       args:
-        BASE: ghcr.io/niko1221/strata:0.2.28-cuda13
+        # The first 0.2.28 image (with jsonschema): upstream published the 0.2.28-cuda13 tag again on 2026-12-07 with
+        # other server files (docker/local/Containerfile.qwen4 says which, and checks the base).
+        BASE: localhost/strata-qwen4:0.2.28
     container_name: strata_qwen4
     devices:
       - "nvidia.com/gpu=all"
@@ -101,6 +103,12 @@ services:
       # The fork's trace line (phase 1a): 1 = one line per finished request about its slot (counts, times and hashes,
       # no text) in the server's log, /data/state/strata/runtime/launch-docker.server.log. On here while storyaiapp is tested; 0 = off.
       STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-1}"
+      # No engine update at the start. The fork's Qwen4 engine is a local package, chosen by the shape's pin. A start
+      # with a newer published engine in the feed fetches it, and the cleanup after it keeps the two newest by version
+      # number, pin or not: on 2026-12-08 (image p20) it removed the fork's 0.1.75.2-local, and the published 0.1.77 ran
+      # without the prefix cache. A feed folder that does not exist reads as offline: the installed (pinned) engine
+      # runs, nothing is fetched or removed. Empty this to let the start update the engines again.
+      STRATA_UPDATE_FEED: "${STRATA_UPDATE_FEED-/strata-no-feed}"
       API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
       NVIDIA_VISIBLE_DEVICES: 0
       NVIDIA_DRIVER_CAPABILITIES: compute,utility

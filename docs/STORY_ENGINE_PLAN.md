@@ -912,6 +912,15 @@ Problems 9 and 13 are watched, not built for. Phase 0 tells whether Qwen4 has th
   tests (`python -m pytest tests/terminal`, the server tests in `terminal/serve`) and ours; rebuild.
 - A feature worth sharing goes upstream as an issue first, then a pull request (`[Engine]` or `[Other]` in the
   title, per `CONTRIBUTING.md`). Whatever upstream takes, we no longer carry.
+- **The image's base and its engine are fixed (2026-12-08).** Upstream published the `0.2.28-cuda13` tag again on
+  2026-12-07 (engine 0.1.76; `serve/server.py`, `qwen4_kind.py`, `replicas.py` and 12 files of the Control changed).
+  Image p20 was built on it, and at its start the launch fetched the published engine 0.1.77; the cleanup after an
+  update keeps the two newest packages by version and removed the fork's pinned 0.1.75.2-local, so p20 ran the
+  published engine without the prefix cache (its start line has no "prefix cache on"). The engine log of p19's 36
+  hours before it shows no error. Since p21: `docker/local/Containerfile.qwen4` builds on the first 0.2.28 image
+  (`localhost/strata-qwen4:0.2.28`) and stops when the base's `server.py` is another; `docker-compose.qwen4.yml` sets
+  `STRATA_UPDATE_FEED` to a folder that does not exist, so a start reads no feed and runs the pinned engine. The
+  cleanup's disregard of the pin is upstream's (`strata_control/shape_engine.py`, `_prune`), not reported yet.
 - If this becomes its own project for others: its own name with credit to Strata (MIT), a stated scope (NVIDIA,
   Linux and WSL, Docker), and upstream's update feed switched off or pointed at our own builds.
 
