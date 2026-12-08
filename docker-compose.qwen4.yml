@@ -15,21 +15,22 @@
 #   - its own image tag, localhost/strata-qwen4, so a build never replaces strata:latest;
 #   - its own container name and port (8090; strata_latest is 8089).
 #
-# Image: Strata's published 0.2.28 CUDA 13 image. It carries the signed Qwen4 engine (component strata-q4-lite),
-# which tools/docker/Dockerfile.src does not build. docker/local/Containerfile.qwen4 adds jsonschema and the fork's
-# changed server files (docs/STORY_ENGINE_PLAN.md) on top, built from the repository root. The image without the fork's
-# server, localhost/strata-qwen4:0.2.28, is the way back: put that tag below and recreate.
+# Image: Strata's published 0.2.29 CUDA 13 image. It carries the signed Qwen4 engine (component strata-q4-lite),
+# which tools/docker/Dockerfile.src does not build. docker/local/Containerfile.qwen4 adds jsonschema, the fork's
+# changed server files and the fork's Qwen4 engine (docs/STORY_ENGINE_PLAN.md) on top, built from the repository root.
+# The way back is the last 0.2.28 image of the fork, localhost/strata-qwen4:0.2.28-fork-p21: put that tag below and
+# recreate.
 name: strata-qwen4
 services:
   strata_qwen4:
-    image: localhost/strata-qwen4:0.2.28-fork
+    image: localhost/strata-qwen4:0.2.29-fork
     build:
       context: .
       dockerfile: docker/local/Containerfile.qwen4
       args:
-        # The first 0.2.28 image (with jsonschema): upstream published the 0.2.28-cuda13 tag again on 2026-12-07 with
-        # other server files (docker/local/Containerfile.qwen4 says which, and checks the base).
-        BASE: localhost/strata-qwen4:0.2.28
+        # ghcr.io/niko1221/strata:0.2.29-cuda13 by its digest: a tag can be published again with other files, as the
+        # 0.2.28-cuda13 tag was on 2026-12-07 (docker/local/Containerfile.qwen4 says more, and checks the base).
+        BASE: ghcr.io/niko1221/strata@sha256:a6a07436053436eda13ee8b6905b149ba6e466eb68a8a3180ee4f3238198cb8e
     container_name: strata_qwen4
     devices:
       - "nvidia.com/gpu=all"

@@ -9,13 +9,14 @@
 # terminal/serve is the image's, and a newer server.py could call what an older image lacks. Check before a BASE change:
 # the server files of the image and of this tree must be the same except for the fork's.
 #
-# BASE is the FIRST 0.2.28 image, kept as localhost/strata-qwen4:0.2.28 (that image plus jsonschema; the compose file's
-# way back). Upstream published ghcr.io/niko1221/strata:0.2.28-cuda13 again on 2026-12-07 with other files: engine
-# 0.1.76, and serve/server.py, qwen4_kind.py, replicas.py and 12 files of the Control changed. An image built on it
-# (p20) ran this tree's server.py, which is the first 0.2.28's, beside the newer files. The check below stops a build
-# whose base does not hold the first 0.2.28's server.py.
-ARG BASE=localhost/strata-qwen4:0.2.28
-ARG BASE_SERVER_SHA256=3559e37576da8673cf409883c93104aff7f7448d03d005bec919cb1482bc6474
+# BASE is the published ghcr.io/niko1221/strata:0.2.29-cuda13 (built 2026-12-08 08:20 UTC), named by its digest: a
+# tag can be published again with other files, and upstream did so with 0.2.28-cuda13 on 2026-12-07 (an image built on
+# that one, p20, ran the first 0.2.28's server.py beside newer files). Its 212 Python files under serve, strata_control
+# and strata_cli are v0.2.29's (commit 3f72fa282). This tree is v0.2.29 plus main's 62 Intel Arc commits after it: of
+# the copied files only server.py differs from v0.2.29 beyond the fork's changes, by five lines that run on sycl only.
+# The check below stops a build whose base does not hold v0.2.29's server.py.
+ARG BASE=ghcr.io/niko1221/strata@sha256:a6a07436053436eda13ee8b6905b149ba6e466eb68a8a3180ee4f3238198cb8e
+ARG BASE_SERVER_SHA256=934da4aea302800d0c98361641e938f4e107bcfea56a23e6afbc3a355b3a5248
 ARG PYTHON_IMAGE=python:3.12-slim
 
 FROM ${PYTHON_IMAGE} AS jsonschema-deps
@@ -24,7 +25,7 @@ RUN pip install --no-cache-dir --only-binary=:all: --target /deps "jsonschema>=4
 FROM ${BASE}
 ARG BASE_SERVER_SHA256
 RUN echo "${BASE_SERVER_SHA256}  /opt/strata/terminal/serve/server.py" | sha256sum -c - \
- || { echo "the base image's serve/server.py is not the first 0.2.28's: the fork's server files would not match it" >&2; exit 1; }
+ || { echo "the base image's serve/server.py is not v0.2.29's: the fork's server files would not match it" >&2; exit 1; }
 COPY --from=jsonschema-deps /deps /tmp/jsonschema-deps
 RUN P=/opt/strata/terminal/python/bin/python3 \
  && S=$($P -c "import sysconfig; print(sysconfig.get_paths()['purelib'])") \
@@ -34,7 +35,7 @@ RUN P=/opt/strata/terminal/python/bin/python3 \
 # The fork's server (phase 1a: STRATA_SLOT_TRACE; 1b: strata_session; 3: logprobs on Qwen4; 4: slot checkpoints on
 # Qwen4; 5: strata_priority; Qwen4's experts in VRAM on the monitors; strata_error_text; strata_value_probs and
 # strata_constrained, which also change server_parts/openai_api.py; strata_format_position in structured.py;
-# strata_keep_tools in keep_tools.py; strata_thinking in thinking_report.py: the published 0.2.28's but for them).
+# strata_keep_tools in keep_tools.py; strata_thinking in thinking_report.py: the published 0.2.29's but for them).
 # Line endings as the image's own (a Windows checkout has CRLF), and an import of the server so a broken file fails the
 # build, not the container's start.
 COPY terminal/serve/server.py terminal/serve/slot_sessions.py terminal/serve/slot_ckpt.py terminal/serve/q4_logprobs.py \
