@@ -944,6 +944,37 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
 - **Size.** A large engine change: CUDA kernels in the batch path, the recurrent layers' verify, the serve loop, and
   the HIP build if it is kept. Worth building only if storyaiapp's overlaps or a two-slot coding container
   (`CODING_CONTAINER_PLAN.md`) show the time is there.
+- **An estimate for two writers on this card (not measured).** storyaiapp's 350-word test gives the batch step's cost:
+  one row about 10 ms (100 tok/s), two rows about 12.5 ms (94 words/s in all, the same as one drafted request), three
+  rows about 14.3 ms (123 words/s). About 1.8 ms more for each row, so two writers with one proposal each (four rows)
+  would take about 16 ms a step and keep 2 × (1 + p) tokens, p being the share of proposals kept (0.6 on prose, above
+  0.9 on decisions): about 200 to 245 tok/s in all, each writer about 100 to 120. One request alone with the drafter
+  makes 160 to 190 today. So about +15 to +30% in all, each call slower. A read beside a writer is a separate cost
+  that this does not touch (below).
+
+### Reading the next prompt while one call writes (storyaiapp's question, 2026-12-08)
+
+storyaiapp asked whether the next call's prompt could be read in the gaps while a lone call writes with the drafter.
+From phase 7's measurements and Q6O's trace (counts only); nothing was built.
+
+- **The card takes turns; it does not run both at once.** Phase 7 shows it: each decode step given to the answer
+  during a 13,098-token read (51 chunks) made the read about 9 ms longer (5.7 s at K = 1, 7.1 s at K = 4, 9.05 s at
+  K = 8), and one decode step alone is about 10 ms. Reading in the gaps changes who waits, not the total. The writer
+  keeps the drafter's speed only if the read waits, which is today's order. The host's part of each drafted window
+  (the accept on the host) leaves short gaps, far shorter than a chunk (50 to 120 ms).
+- **What could gain: the writer's window inside the chunk's pass.** A pass of 256 prompt rows costs about the same
+  with a few more rows, so the writer would get its window (about 15 ms) for free in each chunk, and write at about 20
+  to 55 tok/s during the read. Ceiling for Q6O: 1,034,345 prompt tokens read, about 4,040 chunks, so at most about
+  60 s, and only for reads with a writer beside them (few, one at a time). It needs the drafter in batch passes:
+  most of problem 8's work.
+- **The bigger lever is reading less (Q6O, lanes off).** All calls read 1,034,345 prompt tokens, first tokens 361.7 s
+  in all. The decisions (324 calls) read 598,212 (77.1% of their prompts), first tokens 201.7 s: about 3,000 tok/s,
+  so every 100,000 tokens not read saves about 34 s. Of the 270 decisions with prompts of 1,024 tokens or more, 153
+  start unlike every earlier request of the run within their first 1,024 tokens. The closest earlier request shares a
+  median 573 characters with each (quartiles 249 and 2,213), 7% of the prompt; the first difference is in a user
+  message (message 1 in 99, message 2 in 53, the system message in 1), the tools are the same in all 153. Where the
+  start matched, the prefix cache gave it back: 114 of the other 117 reused 1,024 tokens or more. Putting what stays
+  the same from call to call first and what changes last is storyaiapp's choice.
 
 ### Later, each only if the numbers ask for it
 
