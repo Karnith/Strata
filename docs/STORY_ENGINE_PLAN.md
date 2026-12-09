@@ -647,7 +647,7 @@ structured, one call a check, and lost the probabilities: their certainty line (
   logprobs now drafts in that cycle, and each produced token's LP line is written from the window row it was decided
   from (`SpecDecoder::emit_row`, `q4_mtp.hpp`; the rows are the raw logits, before penalties, as the LP lines always
   were). Without the variable, or without logprobs, nothing changes. Compose passes it (`STRATA_Q4_LP_SPEC`, default 0).
-- **Measured on the card** (p24 = image 636e4bf33d34, RTX 4090, Balanced, 2026-12-08 16:20-16:45 PST): Q6M's 311
+- **Measured on the card** (p24 = image 636e4bf33d34, RTX 4090, Balanced, 2026-12-08 16:14-16:28 PST): Q6M's 311
   value-probability requests resent as sent (not streamed, temperature 0), each arm from a fresh start (an empty prefix
   cache), scratchpad `lpspec_test.py` / `lpspec_compare.py`:
 
