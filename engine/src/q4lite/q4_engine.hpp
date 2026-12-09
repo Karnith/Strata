@@ -49,6 +49,7 @@ struct EngineOptions {
     int moe_tc_mode = -1;        // activation split of the expert tensor-core kernels: 0 = hi + lo fp16 (22 bits), 1 = three terms, 4 = fp16 activations (-1 = STRATA_Q4_MOE_TC_MODE, else 0)
     bool allow_wide_win = true;  // allow 64-token Wide verify arena allocation when bw::wide_win_on(device) is active (false on 24 GB cards with < 512 MiB headroom)
     bool warm_df2_windows = false; // warm N=8..16 verify window kernels when DFlash2 is explicitly selected (off when DFlash2 is not selected)
+    bool batch_spec = false;       // (story-engine fork, Q4-BMTP) --batch-mtp / STRATA_Q4_BATCH_MTP=1: verify buffers and PLE snapshots for every slot (forward_verify_segments); off = the engine as published
 };
 
 class Mixers;   // q4_mixers.hpp
@@ -101,6 +102,12 @@ public:
     // the joint read of several prompts: segment j = lens[j] consecutive tokens of slot slots[j] (distinct) from that slot's position (ids = the segments one after the other, at most max_tokens in all);
     // the logits of the last token of each segment with want[j] != 0 come back in `logits` [n][V]
     bool forward_segments(const int* slots, const int* lens, const int* want, int nseg, const int* ids, std::vector<float>* logits, std::string& err);
+    // (story-engine fork, Q4-BMTP: drafting in batch steps; needs opt.batch_spec) one pass over several slots' verify windows: segment j = lens[j] (1..4) tokens of slot slots[j]
+    // (distinct) from that slot's position, ids one segment after the other.  The logits [N][V] and / or the greedy token of EVERY row come back.  A segment of 2 or more tokens
+    // is provisional until verify_segments_commit(keep): keep[j] (1..lens[j]) of its tokens stay (the mixers, the PLE history and context, the position); a segment of one token is
+    // committed at once.  Nothing else may run on the engine in between; streams_dev() holds the rows' streams until the next forward.
+    bool forward_verify_segments(const int* slots, const int* lens, int nseg, const int* ids, std::vector<float>* logits, int* argmax_out, std::string& err);
+    bool verify_segments_commit(const int* keep, std::string& err);
     int vocab() const { return m_ ? m_->cfg.V : 0; }
     // Runs ids[0..N) at positions pos .. pos+N-1.  Logits of the LAST n_logits of them go to `logits` [n_logits][V].
     // argmax_out (optional, n_logits ints): the greedy token of each returned logits row, computed on the device (logits may then be null: no logits D2H)

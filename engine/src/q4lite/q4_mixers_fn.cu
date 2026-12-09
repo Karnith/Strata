@@ -98,10 +98,11 @@ public:
             for (int il = opt.loop_core_start; il < opt.loop_core_end; ++il) (c.is_full[il] ? x_a : x_g)++;
         // slots 1.. need no verify buffers (MTP runs in slot 0 only)
         const size_t per_gdn_nv = per_gdn - al(gdn_verify_bytes(gs_, max_ver_n_)), per_attn_nv = per_attn - al(attn_verify_bytes(as_, max_ver_n_));
+        bspec_ = opt.batch_spec && S_ > 1 && !use_radix_;   // (story-engine fork, Q4-BMTP) drafting in batch steps: every slot gets verify buffers (about 39 MiB a slot here)
         KW_ = (S_ > 1 && !use_batched_) ? std::min(8, S_) : 0;   // worker streams of the batched recurrences (0 when STRATA_HALO_Q4 single-stream batched path is active)
         const size_t wscr = static_cast<size_t>(KW_) * (al(gdn_scratch_bytes(gs_, 1)) + al(attn_scratch_bytes(as_, 1, max_ctx_)) + al(attn_decode_dev_bytes()));
         total = proj + gsc + asc + al(attn_decode_dev_bytes()) + al(attn_win_dev_bytes(as_)) + per_gdn * (n_g + x_g) + per_attn * (n_a + x_a) +
-                static_cast<size_t>(S_ - 1) * (per_gdn_nv * n_g + per_attn_nv * n_a) + wscr;
+                static_cast<size_t>(S_ - 1) * (bspec_ ? per_gdn * n_g + per_attn * n_a : per_gdn_nv * n_g + per_attn_nv * n_a) + wscr;
         MX_CK(cudaMalloc(&arena_, total), err);
         arena_bytes_ = total;
         if (use_radix_) {
@@ -229,8 +230,10 @@ public:
                     assign_gdn_s(g.st);
                     g.st.hist = (float*) take(gdn_hist_bytes(gs_));
                     g.w = gdn_[il].w;
+                    if (bspec_ && !gdn_verify_assign(gs_, take(gdn_verify_bytes(gs_, max_ver_n_)), g.vb, max_ver_n_)) { err = "gdn verify (slot)"; return false; }   // Q4-BMTP
                 } else {
                     A& a = attn_[sl];
+                    if (bspec_ && !attn_verify_assign(as_, take(attn_verify_bytes(as_, max_ver_n_)), a.vb, max_ver_n_)) { err = "attn verify (slot)"; return false; }   // Q4-BMTP
                     if (radix_arena_.active()) {
                         if (!attn_state_assign_paged(as_, max_ctx_, take(attn_state_bytes_paged_meta(as_, max_ctx_)),
                                                      radix_arena_.layer_pools(n_seen), radix_arena_.n_pools_per_layer(),
@@ -585,6 +588,13 @@ public:
             if (!gdn_state_present(g.st)) { err = "gdn_seg: layer " + std::to_string(il) + " is not a GDN layer"; return false; }
             if (g.pending) { err = "gdn_seg: a speculative window is open in slot " + std::to_string(slots_of[j]); return false; }
             const size_t r = static_cast<size_t>(row0[j]);
+            if (seg_verify_ && nn[j] >= 2) {   // Q4-BMTP: the segment is its slot's verify window (commit_slot keeps what was accepted)
+                if (!g.vb.qkv) { err = "gdn_seg: slot " + std::to_string(slots_of[j]) + " has no verify buffers (batch drafting is off)"; return false; }
+                if (!gdn_verify(gs_, g.w, g.st, gsc_, g.vb, pj_qkv_ + r * c.conv_dim(), pj_z_ + r * c.val_dim(), pj_a_ + r * gs_.hv, pj_b_ + r * gs_.hv, nn[j], pj_y_ + r * c.val_dim(), s, err)) return false;
+                g.pending = true;
+                pending_n_[sl] = nn[j];
+                continue;
+            }
             if (!gdn_run(gs_, g.w, g.st, gsc_, pj_qkv_ + r * c.conv_dim(), pj_z_ + r * c.val_dim(), pj_a_ + r * gs_.hv, pj_b_ + r * gs_.hv, nn[j], pj_y_ + r * c.val_dim(), s, err)) return false;
             pos_[sl] = pos_of[j] + nn[j];
         }
@@ -620,7 +630,11 @@ public:
             if (a.pending) { err = "attn_seg: a speculative window is open in slot " + std::to_string(slots_of[j]); return false; }
             if (pos_of[j] != pos_[sl]) { err = "attn_seg: slot " + std::to_string(slots_of[j]) + " position " + std::to_string(pos_of[j]) + " does not continue layer " + std::to_string(il) + " at " + std::to_string(pos_[sl]); return false; }
             const size_t r = static_cast<size_t>(row0[j]);
-            if (!attn_run(as_, a.w, a.st, asc_, pj_q_ + r * 2 * c.q_dim(), pj_k_ + r * c.kv_dim(), pj_v_ + r * c.kv_dim(), pj_ix_ + r * as_.ix_width(), nn[j], pos_of[j], pj_o_ + r * c.q_dim(), s, err, opt_, nullptr)) return false;
+            const bool vw = seg_verify_ && nn[j] >= 2;   // Q4-BMTP: the segment is its slot's verify window (attn_rollback in commit_slot)
+            if (vw && (!a.vb.raw || nn[j] > kAttnVerifyMax)) { err = "attn_seg: slot " + std::to_string(slots_of[j]) + " has no verify buffers (batch drafting is off)"; return false; }
+            if (!attn_run(as_, a.w, a.st, asc_, pj_q_ + r * 2 * c.q_dim(), pj_k_ + r * c.kv_dim(), pj_v_ + r * c.kv_dim(), pj_ix_ + r * as_.ix_width(), nn[j], pos_of[j], pj_o_ + r * c.q_dim(), s, err, opt_,
+                          vw ? &a.vb : nullptr)) return false;
+            if (vw) { a.pending = true; pending_n_[sl] = nn[j]; continue; }
             pos_[sl] = pos_of[j] + nn[j];
         }
         if (!(reuse_s && gpu::dense_gemm_fwht(W.o.p, W.o.code, W.o.rows, W.o.cols, W.o.qp, W.o.ep, pj_o_, N, y, D_, s))) {
@@ -1014,6 +1028,31 @@ public:
         return true;
     }
 
+    // ---- (story-engine fork, Q4-BMTP: drafting in batch steps) the segments' verify windows (gdn_seg / attn_seg) and their commit, one slot at a time, stream-ordered
+    bool seg_verify_ok() const override { return bspec_; }
+    void set_seg_verify(bool on) override { seg_verify_ = on && bspec_; }
+    bool commit_slot(int k, int pos0, int n_keep, cudaStream_t s, std::string& err) override {
+        if (!bspec_ || k < 0 || k >= S_) { err = "commit_slot: no such slot (or batch drafting is off)"; return false; }
+        for (int il = 0; il < nl_; ++il) {
+            const int sl = il + k * nl_ * T_;
+            G& g = gdn_[sl];
+            if (g.pending) {
+                if (n_keep < 1 || n_keep > g.vb.n) { err = "commit_slot: n_keep exceeds the window"; return false; }
+                if (!gdn_commit(gs_, g.w, g.st, gsc_, g.vb, n_keep, s, err)) return false;
+                g.pending = false;
+                pos_[sl] = pos0 + n_keep;
+            }
+            A& a = attn_[sl];
+            if (a.pending) {
+                if (n_keep < 1 || n_keep > a.vb.n) { err = "commit_slot: n_keep exceeds the window"; return false; }
+                if (!attn_rollback(as_, a.w, a.st, asc_, a.vb, n_keep, s, err, opt_)) return false;
+                a.pending = false;
+                pos_[sl] = pos0 + n_keep;
+            }
+        }
+        return true;
+    }
+
     size_t state_bytes() const override { return arena_bytes_ + static_cast<size_t>(radix_arena_.pool_bytes()); }
 
     // ---- Q4-CKPT (story-engine fork, q4_ckpt.hpp): one slot's carried state, layer by layer: a GDN layer's state S and conv history, an attention layer's indexer
@@ -1267,6 +1306,7 @@ private:
     int32_t* d_bslot_ = nullptr;
     int32_t* d_bpos_ = nullptr;
     bool verify_mode_ = false, global_ = false;
+    bool bspec_ = false, seg_verify_ = false;   // (story-engine fork, Q4-BMTP) every slot has verify buffers; gdn_seg / attn_seg run 2+ token segments as verify windows
     bool use_halo_ = false, use_batched_ = false, use_gdn_bf16_ = false, use_radix_ = false;
     StrixRadixPagedArena radix_arena_;
     cudaStream_t own_ = nullptr;   // the native Flash-Next kernels refuse the legacy default stream: warm-up and rollback use this one

@@ -346,6 +346,11 @@ struct Q4Engine::Impl {
     // forward_segments: the joint read of several prompts; segment j = n[j] consecutive tokens of slot sg_slot[j] from position sg_pos[j], starting at row sg_row0[j].  sg_lrow = the rows whose logits are wanted
     bool seg = false;
     std::vector<int> sg_slot, sg_row0, sg_n, sg_pos, sg_lrow;
+    // (story-engine fork, Q4-BMTP) forward_verify_segments: the segments waiting for verify_segments_commit, their slots' PLE context before them, each slot's PLE history snapshot
+    bool vseg_open = false;
+    std::vector<int> vs_slot, vs_row0, vs_n, vs_pos0, vs_ids;
+    std::vector<int32_t> vs_ctx;       // [nseg][2]
+    std::vector<float*> vsnap;         // [nslots] (opt.batch_spec with PLE)
     std::vector<float> ple_host;
     std::vector<uint32_t> ple_rows;
     // the PLE rows of the NEXT prefill chunk, gathered on the host while the GPU runs this one (hint_next): valid for exactly these ids and this context
@@ -601,6 +606,11 @@ bool Q4Engine::init(GpuModel& model, const EngineOptions& o, strata::kernels::Pl
     for (int k = 1; k < I.nslots; ++k)
         if (I.ple_hist && !dalloc(&I.slots[k].hist, HD * (c.ple_conv_k - 1) * c.ngram, "ple_hist (slot)", err)) return false;
     I.slots[0].hist = I.ple_hist;
+    if (opt.batch_spec && I.nslots > 1 && I.mix->seg_verify_ok() && I.ple_hist) {   // (story-engine fork, Q4-BMTP) each slot's PLE history before its verify segment
+        I.vsnap.assign(I.nslots, nullptr);
+        for (int k = 0; k < I.nslots; ++k)
+            if (!dalloc(&I.vsnap[k], HD * (c.ple_conv_k - 1) * c.ngram, "ple snapshot (slot)", err)) return false;
+    }
     if (I.nslots > 1 && bw::batch_graph_on(opt.device)) {
         dalloc(&I.d_bslot, static_cast<size_t>(std::max(64, I.nslots)), "d_bslot", err);
         if (I.ple_hist) {
@@ -715,7 +725,7 @@ bool Q4Engine::select_slot(int k) {
     Impl& I = *p_;
     if (k < 0 || k >= I.nslots) return false;
     if (k == I.cur) return true;
-    if (I.spec_open) return false;   // a speculative window belongs to its slot until it is committed
+    if (I.spec_open || I.vseg_open) return false;   // a speculative window belongs to its slot until it is committed (Q4-BMTP: so do the verify segments)
     Impl::SlotSt& a = I.slots[I.cur];
     a.pos = pos_;
     a.ctx[0] = I.ple_ctx[0];
@@ -767,6 +777,9 @@ void Q4Engine::destroy() {
     I.pf_stage_cap = 0;
     I.pf_stage_tried = false;
     I.pf_slabs_n = 0;
+    for (float*& p : I.vsnap) if (p) { cudaFree(p); p = nullptr; }   // Q4-BMTP
+    I.vsnap.clear();
+    I.vseg_open = false;
     I.slots.clear();
     I.nslots = 1;
     I.cur = 0;
@@ -930,6 +943,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
     Impl& I = *p_;
     const Q4Cfg& c = m_->cfg;
     if (N < 1 || N > opt.max_tokens) { err = "forward: N must be 1.." + std::to_string(opt.max_tokens); return false; }
+    if (I.vseg_open) { err = "forward: verify segments are open (verify_segments_commit first)"; return false; }   // (story-engine fork, Q4-BMTP)
     if (!I.batch && pos_ + N > opt.max_ctx) { err = "forward: context full (" + std::to_string(opt.max_ctx) + ")"; return false; }   // (a batched step checks every slot's position in forward_batch / forward_segments)
     if (!I.batch && opt.kv_elastic && !I.mix->ensure_ctx(pos_ + N, err)) return false;   // Q4-ELASTIC: map the KV chunks this call needs (the expert tier gives them up); a batched step does it per slot
     if (m_->tracker && !m_->tracker->tick(N, I.s, err)) return false;   // Q4-ELASTIC: the usage counts are read, hot experts swapped in between two forward() calls (also in batched steps: the counts cover the rows of every slot)
@@ -2399,6 +2413,108 @@ bool Q4Engine::forward_segments(const int* slots, const int* lens, const int* wa
     I.seg = false;
     I.batch = false;
     return ok;
+}
+
+// ---- (story-engine fork, Q4-BMTP: drafting in batch steps) several slots' verify windows in one pass.  The joint pass of forward_segments with the logits of every row; the mixers
+// run each segment of 2+ tokens as its slot's verify window (set_seg_verify), and verify_segments_commit keeps the accepted tokens.  Before the pass, the PLE context and (with
+// PLE) the PLE history of each such slot are kept: the pass advances both by the whole segment, the commit puts them back and replays the kept tokens (as spec_commit does for
+// the single request's eager window).
+bool Q4Engine::forward_verify_segments(const int* slots, const int* lens, int nseg, const int* ids, std::vector<float>* logits, int* argmax_out, std::string& err) {
+    Impl& I = *p_;
+    if (!opt.batch_spec || !I.mix || !I.mix->seg_verify_ok() || I.nslots < 2) { err = "forward_verify_segments: batch drafting is off (--batch-mtp with --parallel N)"; return false; }
+    if (I.loop && !I.loop_bypass) { err = "forward_verify_segments: not with the Loop"; return false; }
+    if (I.spec_open || I.vseg_open) { err = "forward_verify_segments: a speculative window is open"; return false; }
+    if (nseg < 1 || nseg > I.nslots) { err = "forward_verify_segments: 1.." + std::to_string(I.nslots) + " segments"; return false; }
+    const Q4Cfg& c = m_->cfg;
+    int N = 0;
+    I.sg_slot.assign(slots, slots + nseg);
+    I.sg_n.assign(lens, lens + nseg);
+    I.sg_row0.resize(nseg);
+    I.sg_pos.resize(nseg);
+    for (int j = 0; j < nseg; ++j) {
+        const int k = slots[j];
+        if (k < 0 || k >= I.nslots) { err = "forward_verify_segments: slot out of range"; return false; }
+        for (int i = 0; i < j; ++i) if (slots[i] == k) { err = "forward_verify_segments: a slot twice"; return false; }
+        if (lens[j] < 1 || lens[j] > 4) { err = "forward_verify_segments: a segment holds 1..4 tokens"; return false; }
+        I.sg_row0[j] = N;
+        I.sg_pos[j] = slot_pos(k);
+        N += lens[j];
+        if (I.sg_pos[j] + lens[j] > opt.max_ctx) { err = "forward_verify_segments: context full in slot " + std::to_string(k); return false; }
+    }
+    if (N > opt.max_tokens || N > opt.logits_rows) { err = "forward_verify_segments: " + std::to_string(N) + " rows (at most " + std::to_string(std::min(opt.max_tokens, opt.logits_rows)) + ")"; return false; }
+    I.sg_lrow.resize(N);
+    for (int r = 0; r < N; ++r) I.sg_lrow[r] = r;
+    if (opt.kv_elastic) {   // the KV chunks of each slot's pools
+        for (int j = 0; j < nseg; ++j) {
+            I.mix->set_slot(slots[j]);
+            const bool ok = I.mix->ensure_ctx(I.sg_pos[j] + lens[j], err);
+            I.mix->set_slot(I.cur);
+            if (!ok) return false;
+        }
+    }
+    I.vs_slot = I.sg_slot;
+    I.vs_row0 = I.sg_row0;
+    I.vs_n = I.sg_n;
+    I.vs_pos0 = I.sg_pos;
+    I.vs_ids.assign(ids, ids + N);
+    I.vs_ctx.resize(static_cast<size_t>(2 * nseg));
+    const size_t hist_bytes = I.ple_hist ? sizeof(float) * static_cast<size_t>(c.hcD()) * (c.ple_conv_k - 1) * c.ngram : 0;
+    for (int j = 0; j < nseg; ++j) {
+        const int k = slots[j];
+        const int32_t* cx = k == I.cur ? I.ple_ctx : I.slots[k].ctx;
+        I.vs_ctx[2 * j] = cx[0];
+        I.vs_ctx[2 * j + 1] = cx[1];
+        if (lens[j] >= 2 && hist_bytes && !I.vsnap.empty() &&
+            !cu_ok(cudaMemcpyAsync(I.vsnap[k], k == I.cur ? I.ple_hist : I.slots[k].hist, hist_bytes, cudaMemcpyDeviceToDevice, I.s), "ple snapshot (segment)", err))
+            return false;
+    }
+    I.pre_valid = false;
+    I.hint.clear();
+    I.batch = true;
+    I.seg = true;
+    I.mix->set_seg_verify(true);
+    const bool ok = forward(ids, N, N, logits, err, argmax_out);
+    I.mix->set_seg_verify(false);
+    I.seg = false;
+    I.batch = false;
+    if (!ok) return false;
+    I.vseg_open = true;
+    return true;
+}
+
+bool Q4Engine::verify_segments_commit(const int* keep, std::string& err) {
+    Impl& I = *p_;
+    if (!I.vseg_open) { err = "verify_segments_commit: no open verify segments"; return false; }
+    I.vseg_open = false;
+    const Q4Cfg& c = m_->cfg;
+    const int HD = c.hcD();
+    const Layer* ple_ly = nullptr;   // the PLE history follows the first PLE layer's convolution (as spec_commit)
+    for (const Layer& Ly : m_->layers)
+        if (Ly.ple.present) { ple_ly = &Ly; break; }
+    const size_t hist_bytes = I.ple_hist ? sizeof(float) * static_cast<size_t>(HD) * (c.ple_conv_k - 1) * c.ngram : 0;
+    for (size_t j = 0; j < I.vs_slot.size(); ++j) {
+        const int k = I.vs_slot[j], n = I.vs_n[j], p0 = I.vs_pos0[j];
+        if (n < 2) continue;   // a lone token was committed by the pass
+        const int kk = keep[j];
+        if (kk < 1 || kk > n) { err = "verify_segments_commit: keep out of range"; return false; }
+        if (!I.mix->commit_slot(k, p0, kk, I.s, err)) return false;
+        if (kk == n) continue;   // the pass advanced the PLE history, the context and the position by the whole segment
+        float* hist = k == I.cur ? I.ple_hist : I.slots[k].hist;
+        if (hist && hist_bytes && !I.vsnap.empty()) {
+            if (!cu_ok(cudaMemcpyAsync(hist, I.vsnap[k], hist_bytes, cudaMemcpyDeviceToDevice, I.s), "ple restore (segment)", err)) return false;
+            if (I.ple && ple_ly) {
+                const size_t r0 = static_cast<size_t>(I.vs_row0[j]) * HD;
+                gpu::ple_conv_add(I.hn + r0, I.ple_gv + r0, I.ple_gvn + r0, ple_ly->ple.conv, hist, I.ple_tmp, kk, HD, c.ple_conv_k, c.ngram, I.s);   // h = scratch (hn): only the history matters
+            }
+        }
+        int32_t* cx = k == I.cur ? I.ple_ctx : I.slots[k].ctx;
+        cx[0] = I.vs_ctx[2 * j];
+        cx[1] = I.vs_ctx[2 * j + 1];
+        for (int i = 0; i < kk; ++i) { cx[0] = cx[1]; cx[1] = I.vs_ids[static_cast<size_t>(I.vs_row0[j] + i)]; }
+        if (k == I.cur) pos_ = p0 + kk; else I.slots[k].pos = p0 + kk;
+    }
+    I.gdn_pos_dirty = true;
+    return cu_ok(cudaGetLastError(), "verify_segments_commit", err);
 }
 
 bool Q4Engine::window_ok(int N) const {

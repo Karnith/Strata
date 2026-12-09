@@ -908,7 +908,7 @@ was measured with 4 slots.
   would on a dense model. Two at once batching like three needs the drafter in batch steps (problem 8 below; the
   engine refuses a draft window in a batch step today).
 
-### Drafting beside other requests on Qwen4 (problem 8): what it would take (not started)
+### Drafting beside other requests on Qwen4 (problem 8): built on a branch, not measured
 
 Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing built or measured).
 
@@ -951,6 +951,28 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
   0.9 on decisions): about 200 to 245 tok/s in all, each writer about 100 to 120. One request alone with the drafter
   makes 160 to 190 today. So about +15 to +30% in all, each call slower. A read beside a writer is a separate cost
   that this does not touch (below).
+- **Built on branch `q4-batch-mtp`, 2026-12-09 (Q4-BMTP; compiled for the RTX 4090, not run on the card yet).** Off
+  unless `STRATA_Q4_BATCH_MTP=1` or `--batch-mtp`, with the drafter and `--parallel` 2 or more. When it is off the
+  engine allocates nothing more and the batch step is the same as before. What it does:
+  - Every slot gets verify buffers in its recurrent and attention layers (about 38 MiB a slot, in the state arena
+    before the experts), a PLE history snapshot, and its own drafter K/V (about 68 MiB a slot at 48K, added to the
+    VRAM reserve: `q4_bmtp_reserve_mib`).
+  - Every prompt chunk a slot reads also goes through that slot's drafter. The prompt's last row waits for the first
+    token, then gives the first proposal.
+  - A decode step is one pass over each decoding slot's pending token plus its one proposal
+    (`forward_verify_segments`). Greedy keeps the proposal when the target picks it. Sampled uses the same lossless
+    rejection sampling as the single request (`spec_accept_sampled_host`). The commit keeps one or two tokens per slot
+    (`verify_segments_commit`: the GDN commit, the attention rollback, the PLE replay). Then one drafter pass over every
+    continuing slot's kept rows gives the next proposals. With one proposal the drafter only ever reads true rows, so it
+    needs no rollback.
+  - `BT` lines carry one or two tokens a step; each LP line comes from the row its token was decided from. `BDONE`
+    adds `drafts=<checked>:<kept>`, which the server already reads, and INFO says `batch_mtp=1`.
+  - Limits: a slot resumed from the prefix cache keeps whatever its drafter K/V held before, which can be another
+    conversation's rows. That costs draft quality, never tokens (the target checks every proposal). A prompt read as BCO
+    gives no first proposal. The batch step runs eagerly (no CUDA graph), as `forward_segments` does.
+  - To measure when the card is free: greedy tokens identical to the switch off; storyaiapp's 350-word test with one,
+    two and three at once; `drafts=` in `BDONE`. Judge it after issue 062's numbers (storyaiapp: reorder the prompts
+    first).
 
 ### Reading the next prompt while one call writes (storyaiapp's question, 2026-12-08)
 

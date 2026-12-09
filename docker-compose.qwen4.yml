@@ -105,6 +105,10 @@ services:
       # token) drafts with the MTP drafter, each token's logprobs from the draft window it was checked in; 0 = it decodes one token at a time
       # (as before). Being measured (docs/STORY_ENGINE_PLAN.md, value probabilities): off by default.
       STRATA_Q4_LP_SPEC: "${STRATA_Q4_LP_SPEC:-0}"
+      # The fork's drafting in batch steps (Q4-BMTP): 1 = when two or more requests decode at once, each step checks one drafter proposal
+      # per request and one drafter pass gives the next ones (BDONE lines say drafts=<checked>:<kept>); 0 = one token per request a step
+      # (as before). Not measured yet: off here (0).
+      STRATA_Q4_BATCH_MTP: "${STRATA_Q4_BATCH_MTP:-0}"
       # The fork's trace line (phase 1a): 1 = one line per finished request about its slot (counts, times and hashes,
       # no text) in the server's log, /data/state/strata/runtime/launch-docker.server.log. On here while storyaiapp is tested; 0 = off.
       STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-1}"

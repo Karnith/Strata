@@ -47,6 +47,8 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         std::vector<float> colg;    // the logits of a BCO prompt's last token, kept for that BGEN (valid while the slot holds exactly that prompt: colg_ok)
         bool colg_ok = false;
         std::string held;           // a BGEN that arrived while the slot was still reading its BCO prompt
+        int draft = -1;             // Q4-BMTP: the drafter's proposal for the token after `pending` (-1: none, the next step decodes one token)
+        long d_off = 0, d_acc = 0;  // Q4-BMTP: drafts checked / kept in this request's slot steps (BDONE drafts=)
     };
     std::vector<Sl> sl(S);
     std::deque<int> adm;            // slots being read, oldest first
@@ -65,6 +67,23 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
     std::vector<float> lp_keep;   // Q4-LP: a copy of the logits when penalties change them (lp_row)
     std::unique_ptr<SpecDecoder> spec;
     if (cfg.mtp) spec.reset(new SpecDecoder(E, *cfg.mtp, cfg.spec_k));
+    // Q4-BMTP (story-engine fork): the drafter in batch steps.  Every prompt chunk a slot reads goes through the drafter too (its own state per slot, Q4Mtp::init_slots); each
+    // decode step then runs a verify segment per decoding slot: its pending token and the drafter's one proposal (E.forward_verify_segments), keeps the proposal when the target
+    // agrees (greedy) or by lossless rejection sampling (spec_accept_sampled_host), and runs ONE drafter pass over every slot's kept rows for the next proposals.
+    const bool bmtp = cfg.batch_mtp && spec && cfg.mtp && cfg.mtp->slots() >= S;
+    const int HDm = cfg.mtp ? cfg.mtp->stream_width() : 0;
+    std::vector<int> bm_toks;
+    bool bm_fatal = false;   // a drafter call failed inside finish_admission: the loop ends as after any ERR
+    // the last chunk of a prompt read in this pass (its rows are still the engine's streams): finish_admission feeds them with the first token and takes the first proposal
+    int pf_k = -1, pf_n = 0, pf_p0 = 0;
+    const float* pf_R = nullptr;
+    const int* pf_ids = nullptr;
+    // the drafter reads n rows of slot k (streams R, positions p0 ..): row i's next token is cids[i + 1], the last row's is `next`.  draft_out: the proposal after them
+    auto bm_feed = [&](int k, const float* R, int n, int p0, const int* cids, int next, int* draft_out) -> bool {
+        bm_toks.assign(cids + 1, cids + n);
+        bm_toks.push_back(next);
+        return cfg.mtp->step_segments(1, &R, &n, &k, &p0, bm_toks.data(), draft_out, err);
+    };
     auto is_eos = [&](int t) { return std::find(cfg.eos.begin(), cfg.eos.end(), t) != cfg.eos.end(); };
     auto any_decode = [&]() { for (const Sl& s : sl) if (s.st == St::Decode) return true; return false; };
     auto any_busy = [&]() { for (const Sl& s : sl) if (s.st != St::Idle) return true; return false; };
@@ -229,6 +248,8 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         s.t_prompt0 = now_s();
         s.co = co;
         s.goal = T0;
+        s.draft = -1;   // Q4-BMTP
+        s.d_off = s.d_acc = 0;
         if (same) {   // nothing to read: the first token comes from the kept logits
             s.start = T0 - 1;
             s.done = T0;
@@ -252,7 +273,9 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         if (start == 0) { E.reset(); s.fed = 0; }
         ck[k].keep_upto(start);
         mk[k] = ck[k].on() ? ckpt_marks(q.ids, cfg.turn_tok, q.pin, q.ckpt, ck[k].shared() != nullptr) : CkptMarks{};
-        if (k == 0 && spec) spec->reset();   // slot 0 is about to move without the drafter
+        if (bmtp) {   // Q4-BMTP: the slot's drafter state follows its conversation (a gap only costs draft quality); a new one starts it empty
+            if (start == 0) { if (k == 0) spec->reset(); else cfg.mtp->reset_slot(k); }
+        } else if (k == 0 && spec) spec->reset();   // slot 0 is about to move without the drafter
         s.tok.assign(q.ids.begin(), q.ids.end());
         s.start = start;
         s.done = start;
@@ -293,6 +316,10 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             else if (in.stop.load()) finish = "cancel";
             else { goes_on = true; s.pending = next; }
         }
+        if (bmtp && goes_on && pf_k == k && pf_R) {   // Q4-BMTP: the prompt's last chunk through the drafter, with the first token: the first proposal
+            if (!bm_feed(k, pf_R, pf_n, pf_p0, pf_ids, s.pending, &s.draft)) { proto("ERR mtp: %s", err.c_str()); bm_fatal = true; s.draft = -1; }
+        }
+        if (pf_k == k) { pf_k = -1; pf_R = nullptr; }
         if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.select_slot(k); E.reset(); ck[k].clear(); }
         proto("STAT prefetch_hit=0 h2d_mb_per_tok=%.2f ssd_mb_per_tok=0 decode_tps=0.00 prefill_tps=%.1f", cfg.h2d_mb_per_tok,
               s.T0 - s.start > 0 ? (s.T0 - s.start) / std::max(1e-9, s.prompt_ms / 1000.0) : 0.0);
@@ -305,7 +332,8 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
 
     auto end_slot = [&](int k, const char* finish) {
         Sl& s = sl[k];
-        proto("BDONE %d %d %s %.1f", k, s.made, finish, (now_s() - s.t_dec0) * 1000.0);
+        if (bmtp) proto("BDONE %d %d %s %.1f drafts=%ld:%ld", k, s.made, finish, (now_s() - s.t_dec0) * 1000.0, s.d_off, s.d_acc);   // Q4-BMTP: drafts=<checked>:<kept> (the server reads them)
+        else proto("BDONE %d %d %s %.1f", k, s.made, finish, (now_s() - s.t_dec0) * 1000.0);
         if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.select_slot(k); E.reset(); ck[k].clear(); }
         s.st = St::Idle;
     };
@@ -337,6 +365,123 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
     std::vector<int> rows, ids, am, jk, jn, jw, jids;
     std::vector<float> lgall, jl;
     int dstep_pass = 0;             // Q4-DSTEP: passes since the last chunk read while a background read gives way
+
+    // ---- Q4-BMTP: one decode step of every decoding slot with the drafter.  Segment j = slot vs[j]: its pending token, and the slot's proposal when it has one and there is room
+    // for two tokens (the limit, the context).  The target's rows decide what stays (greedy: the proposal when it is the target's token; sampled: lossless rejection sampling
+    // with the proposal as a point mass, as the single request's host-accept cycle), the engine keeps that many, and ONE drafter pass over the kept rows of the slots that go on
+    // gives their next proposals.  Every token comes out as a BT line, with its LP from the row it was decided from.
+    std::vector<int> vs, vl, vids, vam, vkeep, vp0, vrow0, prod, pn, fk, fn, fp, ftok, fdraft;
+    std::vector<const float*> fR;
+    std::vector<std::string> vlp;
+    std::vector<float> acc_copy;
+    std::vector<int> acc_scratch, acc_hist;
+    auto bmtp_step = [&]() -> int {
+        vs.clear(); vl.clear(); vids.clear(); vp0.clear(); vrow0.clear();
+        bool need_lg = false;
+        for (int k = 0; k < S; ++k) {
+            Sl& s = sl[k];
+            if (s.st != St::Decode) continue;
+            if (s.stop_req) { end_slot(k, "cancel"); continue; }
+            const bool dr = s.draft >= 0 && s.limit - s.made >= 2 && E.slot_pos(k) + 2 <= max_ctx;
+            vs.push_back(k);
+            vl.push_back(dr ? 2 : 1);
+            vp0.push_back(E.slot_pos(k));
+            vrow0.push_back(static_cast<int>(vids.size()));
+            vids.push_back(s.pending);
+            if (dr) vids.push_back(s.draft);
+            need_lg = need_lg || s.q.temperature > 0.0f || s.q.has_penalty() || s.q.lp.on();
+        }
+        if (vs.empty()) return 0;
+        const int nseg = static_cast<int>(vs.size()), N = static_cast<int>(vids.size());
+        vam.assign(N, -1);
+        if (!E.forward_verify_segments(vs.data(), vl.data(), nseg, vids.data(), need_lg ? &lgall : nullptr, vam.data(), err)) { proto("ERR forward: %s", err.c_str()); return 1; }
+        vkeep.assign(nseg, 1);
+        prod.assign(2 * static_cast<size_t>(nseg), -1);
+        pn.assign(nseg, 0);
+        vlp.assign(2 * static_cast<size_t>(nseg), std::string());
+        for (int j = 0; j < nseg; ++j) {
+            Sl& s = sl[vs[j]];
+            const int n = vl[j], r0 = vrow0[j];
+            const bool samp = s.q.temperature > 0.0f || s.q.has_penalty();
+            const bool rows_used = need_lg && (samp || s.q.lp.on());
+            bool fin = true;
+            if (rows_used)
+                for (int i = 0; i < n && fin; ++i) fin = finite_row(lgall.data() + static_cast<size_t>(r0 + i) * V, V);
+            if (!fin) continue;   // pn[j] = 0: the slot ends "nonfinite" below (keep 1)
+            int keep = 1;
+            if (samp && n == 1) {   // as the plain batch step
+                float* row = lgall.data() + static_cast<size_t>(r0) * V;
+                const float* lpr = row;
+                if (s.q.lp.on() && s.q.has_penalty()) { lp_keep.assign(row, row + V); lpr = lp_keep.data(); }   // (before the penalties change the row)
+                apply_penalties(row, V, s.q, s.tok, cnt);
+                prod[2 * j] = pick(row, V, s.q, s.rng);
+                if (s.q.lp.on()) vlp[2 * j] = lp_line_fast(lpr, V, prod[2 * j], s.q.lp);
+            } else {
+                if (samp) {
+                    SpecSampling sp;
+                    sp.temperature = s.q.temperature; sp.top_p = s.q.top_p; sp.min_p = s.q.min_p; sp.top_k = s.q.top_k; sp.seed = s.q.seed;
+                    sp.pen_repeat = s.q.pen_repeat; sp.pen_freq = s.q.pen_freq; sp.pen_present = s.q.pen_present; sp.pen_last_n = s.q.pen_last_n; sp.pen_from = s.q.pen_from;
+                    const int win[2] = {s.pending, s.draft};
+                    int next = -1;
+                    spec_accept_sampled_host(lgall.data() + static_cast<size_t>(r0) * V, n, V, win, sp, s.tok, s.rng, acc_copy, acc_scratch, acc_hist, keep, next);
+                    if (keep == 2) { prod[2 * j] = s.draft; prod[2 * j + 1] = next; } else prod[2 * j] = next;
+                } else if (n == 2 && vam[r0] == s.draft) {
+                    keep = 2;
+                    prod[2 * j] = s.draft;
+                    prod[2 * j + 1] = vam[r0 + 1];
+                } else {
+                    prod[2 * j] = vam[r0];
+                }
+                if (s.q.lp.on())   // (the rows are untouched: the host accept copies them)
+                    for (int i = 0; i < keep; ++i) vlp[2 * j + i] = lp_line_fast(lgall.data() + static_cast<size_t>(r0 + i) * V, V, prod[2 * j + i], s.q.lp);
+            }
+            if (n == 2) { ++s.d_off; if (keep == 2) ++s.d_acc; }
+            vkeep[j] = keep;
+            pn[j] = keep;
+        }
+        if (!E.verify_segments_commit(vkeep.data(), err)) { proto("ERR forward: %s", err.c_str()); return 1; }
+        // the slots that go on after this step: their kept rows through the drafter (row i's next token is prod[i]), one pass, the next proposals
+        fk.clear(); fn.clear(); fp.clear(); ftok.clear(); fR.clear();
+        std::vector<int> fseg;
+        for (int j = 0; j < nseg; ++j) {
+            const Sl& s = sl[vs[j]];
+            if (pn[j] == 0) continue;
+            bool goes_on = true;
+            for (int i = 0; i < pn[j] && goes_on; ++i) goes_on = !is_eos(prod[2 * j + i]) && s.made + i + 1 < s.limit;
+            if (!goes_on || s.made + pn[j] + 1 >= s.limit) continue;   // (no step with a proposal is left for it either)
+            fk.push_back(vs[j]);
+            fn.push_back(pn[j]);
+            fp.push_back(vp0[j]);
+            fR.push_back(E.streams_dev() + static_cast<size_t>(vrow0[j]) * HDm);
+            for (int i = 0; i < pn[j]; ++i) ftok.push_back(prod[2 * j + i]);
+            fseg.push_back(j);
+        }
+        fdraft.assign(fk.size(), -1);
+        if (!fk.empty() && !cfg.mtp->step_segments(static_cast<int>(fk.size()), fR.data(), fn.data(), fk.data(), fp.data(), ftok.data(), fdraft.data(), err)) {
+            proto("ERR mtp: %s", err.c_str());
+            return 1;
+        }
+        for (int j = 0; j < nseg; ++j) {
+            const int k = vs[j];
+            Sl& s = sl[k];
+            s.fed = E.slot_pos(k);
+            s.draft = -1;
+            if (pn[j] == 0) { end_slot(k, "nonfinite"); continue; }
+            for (size_t f = 0; f < fseg.size(); ++f) if (fseg[f] == j) s.draft = fdraft[f];
+            bool ended = false;
+            for (int i = 0; i < pn[j] && !ended; ++i) {
+                const int t = prod[2 * j + i];
+                s.tok.push_back(t);
+                ++s.made;
+                if (vlp[2 * j + i].empty()) proto("BT %d %d", k, t);
+                else proto("BT %d %d %s", k, t, vlp[2 * j + i].c_str());
+                if (is_eos(t)) { end_slot(k, "stop"); ended = true; }
+                else if (s.made >= s.limit) { end_slot(k, "length"); ended = true; }
+            }
+            if (!ended) s.pending = prod[2 * j + pn[j] - 1];
+        }
+        return 0;
+    };
     for (;;) {
         // ---- lines: block when there is nothing to run, otherwise take what has arrived
         if (!any_busy()) {
@@ -366,6 +511,8 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             if (fg_dec && all_bg) read_now = ++dstep_pass >= cfg.decode_steps;
         }
         if (read_now) dstep_pass = 0;
+        pf_k = -1;   // Q4-BMTP: (a chunk read below sets it; finish_admission takes it in the same pass)
+        pf_R = nullptr;
 
         // ---- one prompt chunk of the oldest admission
         if (read_now && (adm.size() > 1 || (adm.size() == 1 && sl[adm.front()].co))) {
@@ -393,9 +540,20 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             int lr = 0;
             const double tnow = now_s();
             bool stopped = false;
+            int prow = 0;   // Q4-BMTP: the first row of segment j in the pass
             for (size_t j = 0; j < jk.size(); ++j) {
                 const int k = jk[j];
                 Sl& s = sl[k];
+                if (bmtp) {   // Q4-BMTP: the segment's rows through the drafter; a prompt's last row waits for its first token (finish_admission)
+                    const int d0 = s.done, n = jn[j];
+                    const float* R = E.streams_dev() + static_cast<size_t>(prow) * HDm;
+                    bool ok = true;
+                    if (!jw[j]) ok = bm_feed(k, R, n, d0, s.q.ids.data() + d0, s.q.ids[d0 + n], nullptr);
+                    else if (!s.co) { pf_k = k; pf_R = R; pf_n = n; pf_p0 = d0; pf_ids = s.q.ids.data() + d0; }
+                    else if (n > 1) ok = bm_feed(k, R, n - 1, d0, s.q.ids.data() + d0, s.q.ids[d0 + n - 1], nullptr);   // a BCO prompt: its first token comes with the BGEN later
+                    if (!ok) { proto("ERR mtp: %s", err.c_str()); return 1; }
+                }
+                prow += jn[j];
                 s.done += jn[j];
                 s.fed = s.done;
                 const float* row = jw[j] ? jl.data() + static_cast<size_t>(lr++) * V : nullptr;
@@ -428,6 +586,11 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             if (!last) E.hint_next(s.q.ids.data() + s.done + n, std::min(cfg.chunk, s.T0 - s.done - n));
             s.lg.clear();
             if (!E.forward(s.q.ids.data() + s.done, n, last ? 1 : 0, last ? &s.lg : nullptr, err)) { proto("ERR forward: %s", err.c_str()); return 1; }
+            if (bmtp) {   // Q4-BMTP: the chunk through the drafter; the prompt's last chunk waits for its first token (finish_admission)
+                const int d0 = s.done;
+                if (!last) { if (!bm_feed(k, E.streams_dev(), n, d0, s.q.ids.data() + d0, s.q.ids[d0 + n], nullptr)) { proto("ERR mtp: %s", err.c_str()); return 1; } }
+                else { pf_k = k; pf_R = E.streams_dev(); pf_n = n; pf_p0 = d0; pf_ids = s.q.ids.data() + d0; }
+            }
             s.done += n;
             s.fed = s.done;
             s.prompt_ms = (now_s() - s.t_prompt0) * 1000.0;
@@ -435,6 +598,12 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             if (!last && ck[k].on() && ckpt_due(mk[k], s.start, s.done, std::min(cfg.chunk, s.T0 - s.done))) ck[k].save(E, ++tick, k);   // Q4-CKPT
             if (last) finish_admission(k, false);
             else if (in.stop.load() || s.stop_req) { in.stop.store(false); finish_admission(k, true); }
+        }
+
+        if (bm_fatal) return 1;   // Q4-BMTP: a drafter call failed in finish_admission (its ERR is out)
+        if (bmtp) {   // Q4-BMTP: the decode step with the drafter
+            if (bmtp_step()) return 1;
+            continue;
         }
 
         // ---- one decode step for every decoding slot

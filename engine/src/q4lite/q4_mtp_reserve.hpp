@@ -38,6 +38,15 @@ inline double q4_mtp_arena_mib(int chunk, long long ctx) {
     return 140.0 + 0.4323 * (c - 256.0) + 0.001374 * (x - 8192.0);
 }
 
+// (story-engine fork, Q4-BMTP: drafting in batch steps) the MiB the drafter's own state for batch slots 1..slots-1 (Q4Mtp::init_slots) takes AFTER the experts: one drafter KV per extra slot
+// (the context slope above, 0.001374 MiB per token, plus 16 MiB for the indexer and alignment) and one gather buffer of the chunk's rows (0.035 MiB per chunk token).  Not measured yet: an
+// estimate from the sizes, added to the reserve only when batch drafting is on.  (The slots' verify buffers are in the engine's state arena, allocated before the experts.)
+inline uint64_t q4_bmtp_reserve_mib(int chunk, long long ctx, int slots) {
+    if (slots < 2) return 0;
+    const double x = static_cast<double>(std::max<long long>(ctx, 4));
+    return static_cast<uint64_t>(std::ceil((slots - 1) * (0.001374 * x + 16.0) + 0.035 * std::max(chunk, 16)));
+}
+
 // The VRAM reserve (MiB) a start with the MTP drafter needs: never below the old fixed 1000.
 inline uint64_t q4_mtp_reserve_mib(int chunk, long long ctx, int slots = 1, double lazy_per_token_mib = 0.0) {
     const double extra_chunk = std::max(0.0, static_cast<double>(chunk) - 256.0) * (kMtpGraphsPerTokenMib + lazy_per_token_mib);

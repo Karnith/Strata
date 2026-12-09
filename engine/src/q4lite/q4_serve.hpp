@@ -70,6 +70,7 @@ struct ServeCfg {
     int decode_steps = 1;                             // Q4-DSTEP (story-engine fork, q4_serve_batch.hpp): decode steps per prompt chunk while a background prompt (bg=1) is read beside a streamed answer (--decode-steps / STRATA_Q4_DECODE_STEPS); 1 = as published
     int prefix_cache_mib = 0;                         // Q4-PCACHE (q4_ckpt.hpp PrefixCache): checkpoints with their KV cells, any slot resumes them (--prefix-cache / STRATA_Q4_PREFIX_CACHE_MIB); 0 = off
     int turn_tok = 248045;                            // the token that opens a chat turn (<|im_start|>): the turn checkpoints' mark (--turn-token)
+    bool batch_mtp = false;                           // (story-engine fork, Q4-BMTP, q4_serve_batch.hpp) the drafter in batch steps: one proposal per decoding slot (--batch-mtp / STRATA_Q4_BATCH_MTP=1); off = as published
 };
 
 namespace serve_detail {

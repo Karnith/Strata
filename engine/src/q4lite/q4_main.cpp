@@ -119,6 +119,7 @@ struct Opts {
     std::string usage_profile = "auto"; // --usage-profile PATH|auto|off: the per-user profile of the experts the runs really used (auto: STRATA_HOME/q4lite-usage/<model file>.bin)
     int slot_ckpt = -1;                 // Q4-CKPT (story-engine fork): --slot-ckpt N checkpoints kept per slot (q4_ckpt.hpp); -1 = STRATA_Q4_SLOT_CKPT, else 0 (off)
     int decode_steps = -1;              // Q4-DSTEP (story-engine fork): --decode-steps K, decode steps per prompt chunk while a background prompt is read beside a streamed answer (q4_serve_batch.hpp); -1 = STRATA_Q4_DECODE_STEPS, else 1 (as published)
+    int batch_mtp = -1;                 // Q4-BMTP (story-engine fork): --batch-mtp, the drafter in batch steps (q4_serve_batch.hpp); -1 = STRATA_Q4_BATCH_MTP (1 on), else off (as published)
     int prefix_cache = -1;              // Q4-PCACHE (story-engine fork): --prefix-cache MIB of host memory for checkpoints any slot resumes (q4_ckpt.hpp PrefixCache); -1 = STRATA_Q4_PREFIX_CACHE_MIB, else 0 (off)
     int turn_token = 248045;            // --turn-token ID: the token that opens a chat turn (<|im_start|>), the turn checkpoints' mark
     long long ram_budget_mib = -1;      // --ram-budget-mib N: pinned RAM the expert tier may hold; the coldest experts beyond it are read from the model file (the SSD tier). -1 auto: physical RAM less --ram-reserve-mib (2 GiB); 0: no limit
@@ -189,6 +190,7 @@ bool parse_args(int argc, char** argv, Opts& o) {
         else if (a == "--slot-ckpt") o.slot_ckpt = std::atoi(next());
         else if (a == "--prefix-cache") o.prefix_cache = std::atoi(next());
         else if (a == "--decode-steps") o.decode_steps = std::atoi(next());
+        else if (a == "--batch-mtp") o.batch_mtp = 1;
         else if (a == "--turn-token") o.turn_token = std::atoi(next());
         else if (a == "--parallel" || a == "--batch" || a == "--slots") o.parallel = std::atoi(next());   // batch slots (continuous batching); 1 = one request at a time
         else if (a == "--par-test") o.par_test = true;   // --prompts FILE --gen N --parallel P: the prompts alone, then in batch slots together: per-slot ids compared, aggregate tok/s
@@ -478,6 +480,18 @@ int main(int argc, char** argv) {
             o.vram_reserve_mb = res;
         }
     }
+    // Q4-BMTP (story-engine fork): the drafter in batch steps.  Off unless asked (--batch-mtp or STRATA_Q4_BATCH_MTP=1); it needs the drafter and --parallel 2 or more.  Its drafter
+    // states for slots 1.. come out of the VRAM reserve (q4_bmtp_reserve_mib); the slots' verify buffers are in the engine's state arena.
+    if (o.batch_mtp < 0) { const char* e = std::getenv("STRATA_Q4_BATCH_MTP"); o.batch_mtp = (e && e[0] && e[0] != '0') ? 1 : 0; }
+    if (o.batch_mtp > 0 && (o.mtp.empty() || o.parallel < 2 || want_df2 || !o.loop_file.empty() || o.loop_passes >= 2)) {
+        std::fprintf(stderr, "strata-q4-lite: note: batch drafting needs the MTP drafter and --parallel 2 or more: off\n");
+        o.batch_mtp = 0;
+    }
+    if (o.batch_mtp > 0) {
+        const uint64_t add = q4_bmtp_reserve_mib(o.max_tokens, o.max_ctx, o.parallel);
+        o.vram_reserve_mb += add;
+        std::fprintf(stderr, "strata-q4-lite: note: VRAM reserve +%llu MiB for the drafter states of %d batch slots (batch drafting)\n", static_cast<unsigned long long>(add), o.parallel - 1);
+    }
     if (want_df2 && !o.info) {
         std::error_code df_ec;
         const std::uintmax_t df_b = std::filesystem::file_size(o.dflash2, df_ec);
@@ -600,6 +614,8 @@ int main(int argc, char** argv) {
     if (!o.loop_file.empty() || o.loop_passes >= 2) { if (slots_asked > 1) std::fprintf(stderr, "q4lite: --parallel %d: the Loop runs with one slot\n", slots_asked); slots_asked = 1; }
     eo.slots = slots_asked;
     if (slots_asked > 1 && eo.logits_rows < slots_asked) eo.logits_rows = std::max(16, slots_asked);
+    eo.batch_spec = o.batch_mtp > 0 && slots_asked > 1;   // Q4-BMTP: every slot gets verify buffers (a step holds 2 rows per drafting slot: logits_rows >= 2 x slots)
+    if (eo.batch_spec && eo.logits_rows < 2 * slots_asked) eo.logits_rows = 2 * slots_asked;
     if (bw::wide_win_on(o.device) && total0 < (28ull << 30)) {
         std::error_code wf_ec;
         const std::uintmax_t wf_b = o.model.empty() ? 0 : std::filesystem::file_size(o.model, wf_ec);
@@ -735,6 +751,7 @@ int main(int argc, char** argv) {
         if (!mf.open(o.mtp, err)) { std::fprintf(stderr, "MTP open: %s\n", err.c_str()); return 1; }
         if (!mtp.load(mf, o.device, err)) { std::fprintf(stderr, "MTP load: %s\n", err.c_str()); return 1; }
         if (!mtp.init(model, eo, eng.stream(), err)) { std::fprintf(stderr, "MTP init: %s\n", err.c_str()); return 1; }
+        if (eo.batch_spec && eng.slots() > 1 && !mtp.init_slots(eng.slots(), err)) { std::fprintf(stderr, "MTP slots: %s\n", err.c_str()); return 1; }   // Q4-BMTP
         mtp.profile = eo.profile;
         mtp.set_head_rows(o.mtp_vocab);
         if (o.mtp_tail > 0 && !mtp.set_tail(o.mtp_tail, err)) { std::fprintf(stderr, "MTP tail: %s\n", err.c_str()); return 1; }
@@ -928,6 +945,11 @@ int main(int argc, char** argv) {
                 sc.extra_info += " decode_steps=" + std::to_string(k);
                 std::fprintf(stderr, "strata-q4-lite: decode steps: %d per prompt chunk while a background prompt is read beside a streamed answer\n", k);
             }
+        }
+        if (use_mtp && eo.batch_spec && mtp.slots() >= sc.slots && sc.slots > 1) {   // Q4-BMTP (story-engine fork, q4_serve_batch.hpp): INFO says batch_mtp=1; BDONE lines carry drafts=<checked>:<kept>
+            sc.batch_mtp = true;
+            sc.extra_info += " batch_mtp=1";
+            std::fprintf(stderr, "strata-q4-lite: batch drafting on: each decode step checks one drafter proposal per slot (the drafter %.1f MiB in all)\n", mtp.bytes() / 1048576.0);
         }
         sc.extra_info += " logprobs=1 bt_logprobs=1";   // Q4-LP (story-engine fork, q4_lp.hpp): the server sends logprobs= / allowed= only to an engine whose INFO says so; bt_logprobs: a slot's BT lines carry them too
         if (vision_on && eng.mm_enabled()) sc.vision = &vision;

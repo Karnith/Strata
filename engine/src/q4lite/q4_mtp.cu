@@ -667,6 +667,18 @@ struct Q4Mtp::Impl {
     int gstate_step[9] = {0}, gstate_ref[17] = {0};
 
     bool body(int n, const float* d_R, const int* ids_dev, int mode, int pos0, const int* keep_dev, int* d_tok_out, const std::function<void(const char*)>& sec, std::string& err);
+    void pre_attn(int n, const float* d_R, const int* ids_dev, const std::function<void(const char*)>& sec);
+    void post_attn(int n, const std::function<void(const char*)>& sec);
+    void head_tok(const float* Rrow, int* d_tok_out);
+    // (story-engine fork, Q4-BMTP) one drafter state per batch slot: slot 0 is ast above; slots 1.. own ast_more[k - 1] (KV + indexer), carved from slot_arena with Rin and d_segtok
+    bool body_seg(int n, const float* d_R, const int* ids_dev, int nseg, const int* segn, const int* segslot, const int* segpos, bool heads, const std::function<void(const char*)>& sec,
+                  std::string& err);
+    std::vector<AttnState> ast_more;
+    void* slot_arena = nullptr;
+    size_t slot_arena_bytes = 0;
+    float* Rin = nullptr;           // [M][hc*D]: the rows of several segments gathered for one pass
+    int* d_segtok = nullptr;        // [slots]: each segment's draft
+    int nslots = 1;
     bool draft_step_body(int j, cudaStream_t st, std::string& err);
     bool draft_step(int j, std::string& err);
     bool run_graph(cudaGraphExec_t& ge, int& state, const std::function<bool(cudaStream_t)>& body_fn, std::string& err);
@@ -1016,6 +1028,12 @@ void Q4Mtp::destroy() {
     I.use_screen = false;
     I.screen_rows = 0;
     if (I.arena) { cudaFree(I.arena); I.arena = nullptr; }
+    if (I.slot_arena) { cudaFree(I.slot_arena); I.slot_arena = nullptr; }   // Q4-BMTP
+    I.slot_arena_bytes = 0;
+    I.ast_more.clear();
+    I.Rin = nullptr;
+    I.d_segtok = nullptr;
+    I.nslots = 1;
     if (I.warena) { cudaFree(I.warena); I.warena = nullptr; }
     if (I.qarena) { cudaFree(I.qarena); I.qarena = nullptr; I.qarena_bytes = 0; }
     if (I.q8x) { cudaFree(I.q8x); I.q8x = nullptr; }
@@ -1036,7 +1054,74 @@ void Q4Mtp::reset() {
     I.last_n = 0;
 }
 
-uint64_t Q4Mtp::bytes() const { return p_->warena_bytes + p_->qarena_bytes + p_->expert_bytes + p_->arena_bytes + p_->shortlist_q4.bytes; }
+uint64_t Q4Mtp::bytes() const { return p_->warena_bytes + p_->qarena_bytes + p_->expert_bytes + p_->arena_bytes + p_->shortlist_q4.bytes + p_->slot_arena_bytes; }
+
+// ---- (story-engine fork, Q4-BMTP: drafting in batch steps) the drafter states of batch slots 1..S-1 and the one-pass step over several slots
+bool Q4Mtp::init_slots(int S, std::string& err) {
+    Impl& I = *p_;
+    if (!I.arena) { err = "Q4Mtp::init_slots before init"; return false; }
+    if (I.slot_arena) { err = "Q4Mtp::init_slots: already done"; return false; }
+    if (S < 2) return true;
+    auto al = [](size_t x) { return (x + 255) & ~size_t(255); };
+    const size_t ast_b = al(attn_state_bytes(I.as, I.max_ctx));
+    const size_t total = static_cast<size_t>(S - 1) * ast_b + al(static_cast<size_t>(I.M) * I.c.hcD() * 4) + al(static_cast<size_t>(S) * 4);
+    if (!cu_ok(cudaMalloc(&I.slot_arena, total), "cudaMalloc (MTP slot states)", err)) return false;
+    I.slot_arena_bytes = total;
+    uint8_t* p = static_cast<uint8_t*>(I.slot_arena);
+    I.ast_more.assign(static_cast<size_t>(S - 1), AttnState{});
+    for (int k = 1; k < S; ++k) {
+        if (!attn_state_assign(I.as, I.max_ctx, p, I.ast_more[static_cast<size_t>(k - 1)])) { err = "MTP slot attn state"; return false; }
+        attn_state_reset(I.as, I.ast_more[static_cast<size_t>(k - 1)], I.s);
+        p += ast_b;
+    }
+    I.Rin = reinterpret_cast<float*>(p);
+    p += al(static_cast<size_t>(I.M) * I.c.hcD() * 4);
+    I.d_segtok = reinterpret_cast<int*>(p);
+    I.nslots = S;
+    return cu_ok(cudaStreamSynchronize(I.s), "MTP slot states", err);
+}
+
+int Q4Mtp::slots() const { return p_->nslots; }
+int Q4Mtp::stream_width() const { return p_->c.hcD(); }
+
+void Q4Mtp::reset_slot(int k) {
+    Impl& I = *p_;
+    if (k == 0) { reset(); return; }
+    if (k < 1 || k >= I.nslots) return;
+    attn_state_reset(I.as, I.ast_more[static_cast<size_t>(k - 1)], I.s);
+    cudaStreamSynchronize(I.s);
+}
+
+bool Q4Mtp::step_segments(int nseg, const float* const* R, const int* n, const int* slot, const int* pos0, const int* toks, int* next_tok, std::string& err) {
+    Impl& I = *p_;
+    if (!I.arena) { err = "Q4Mtp::step_segments before init"; return false; }
+    if (nseg < 1 || nseg > I.nslots) { err = "MTP step_segments: 1.." + std::to_string(I.nslots) + " segments (init_slots)"; return false; }
+    I.conf_dst = nullptr;
+    I.tok2_dst = nullptr;
+    const int HD = I.c.hcD();
+    int tot = 0;
+    for (int j = 0; j < nseg; ++j) {
+        if (n[j] < 1 || slot[j] < 0 || slot[j] >= I.nslots) { err = "MTP step_segments: bad segment"; return false; }
+        if (pos0[j] < 0 || pos0[j] + n[j] > I.max_ctx) { err = "MTP step_segments: context full"; return false; }
+        tot += n[j];
+    }
+    if (tot > I.M) { err = "MTP step_segments: " + std::to_string(tot) + " rows (at most " + std::to_string(I.M) + ")"; return false; }
+    cudaStream_t s = I.s;
+    const float* dR = R[0];
+    if (nseg > 1) {   // the segments' rows one after the other
+        size_t at = 0;
+        for (int j = 0; j < nseg; ++j) {
+            if (!cu_ok(cudaMemcpyAsync(I.Rin + at * HD, R[j], static_cast<size_t>(n[j]) * HD * sizeof(float), cudaMemcpyDeviceToDevice, s), "MTP rows gather", err)) return false;
+            at += static_cast<size_t>(n[j]);
+        }
+        dR = I.Rin;
+    }
+    auto sec = [&](const char*) {};
+    if (!cu_ok(cudaMemcpyAsync(I.d_ids, toks, static_cast<size_t>(tot) * sizeof(int), cudaMemcpyHostToDevice, s), "MTP ids H2D", err)) return false;
+    if (!I.body_seg(tot, dR, I.d_ids, nseg, n, slot, pos0, next_tok != nullptr, sec, err)) return false;
+    if (next_tok && !cu_ok(cudaMemcpyAsync(next_tok, I.d_segtok, static_cast<size_t>(nseg) * sizeof(int), cudaMemcpyDeviceToHost, s), "MTP drafts D2H", err)) return false;
+    return cu_ok(cudaStreamSynchronize(s), "MTP step_segments", err);
+}
 std::string Q4Mtp::report() const {
     char b[256];
     const double w_mib = (p_->warena_bytes + p_->qarena_bytes) / 1048576.0;
@@ -1072,7 +1157,9 @@ const float* Q4Mtp::last_stream() const { return p_->last_n > 0 ? p_->Rsel : nul
 //   mode 1   : attn_window_dev at the device positions set by the caller (draft steps: the indexer tail is not advanced)
 //   mode 2   : mode 1 + the commit with *keep_dev rows (the refresh window of a speculative round)
 //   afterwards Rsel = row (keep_dev ? *keep_dev - 1 : n - 1) of the drafter's streams; head: its greedy token -> d_tok_out (device int)
-bool Q4Mtp::Impl::body(int n, const float* d_R, const int* ids_dev, int mode, int pos0, const int* keep_dev, int* d_tok_out, const std::function<void(const char*)>& sec, std::string& err) {
+// (story-engine fork, Q4-BMTP: body() in three parts, the same kernels in the same order; body_seg reuses them) the rows up to the attention: the embedding, fc_embedding /
+// fc_hidden, the attention half's hyper-connection read and the q / k / v / indexer projections (pq, pk, pv, pix)
+void Q4Mtp::Impl::pre_attn(int n, const float* d_R, const int* ids_dev, const std::function<void(const char*)>& sec) {
     const Q4Cfg& c = this->c;
     cudaStream_t s = this->s;
     const int D = c.D, HD = c.hcD();
@@ -1100,13 +1187,13 @@ bool Q4Mtp::Impl::body(int n, const float* d_R, const int* ids_dev, int mode, in
     gemv_mtp(wv, c.kv_dim(), D, x, n, pv, s, q8tmp);
     gemv_mtp(w_ix, as.ix_width(), D, x, n, pix, s, q8tmp);
     sec("qkv_gemv");
-    if (mode == 0) {
-        if (!attn_run(as, aw, ast, asc, pq, pk, pv, pix, n, pos0, po, s, err, aopt, nullptr)) return false;
-    } else {
-        if (!attn_window_dev(as, aw, ast, asc, win, vb, n, pq, pk, pv, pix, po, s, err)) return false;
-        if (mode == 2 && !attn_window_commit_dev(as, aw, ast, win, vb, n, keep_dev, s, err)) return false;
-    }
-    sec("attn_run");
+}
+
+// (Q4-BMTP part 2 of body) after the attention (po): o_proj and its inject, the MoE half and its inject (Rm holds the rows' streams)
+void Q4Mtp::Impl::post_attn(int n, const std::function<void(const char*)>& sec) {
+    const Q4Cfg& c = this->c;
+    cudaStream_t s = this->s;
+    const int D = c.D;
     gemv_mtp(wo, D, c.q_dim(), po, n, y, s, q8tmp);
     gpu::hc_inject(Rm, y, raw, n, c.hc, D, s);
     // MoE half
@@ -1127,10 +1214,16 @@ bool Q4Mtp::Impl::body(int n, const float* d_R, const int* ids_dev, int mode, in
     gpu::moe_merge(ye, rw, shy, sg, n, c.top_k, D, y, s);
     gpu::hc_inject(Rm, y, raw, n, c.hc, D, s);
     sec("merge_inject");
-    gpu::select_row(Rm, keep_dev, n, HD, Rsel, s);
-    if (d_tok_out) {
+}
+
+// (Q4-BMTP part 3 of body) the final hyper-connection mixer + the target's lm_head on ONE row of streams: its greedy token -> d_tok_out (device int)
+void Q4Mtp::Impl::head_tok(const float* Rrow, int* d_tok_out) {
+    const Q4Cfg& c = this->c;
+    cudaStream_t s = this->s;
+    const int D = c.D;
+    {
         // final hyper-connection mixer + the target's lm_head on the selected row
-        hc_read(fhc, Rsel, 1, false, x);
+        hc_read(fhc, Rrow, 1, false, x);
         L::fwht128(x, xlast, 1, D, s);
         if (use_screen && screen_rows > 0) {
             gemv_dense(screen, xlast, 1, lg, screen_rows, s);
@@ -1176,6 +1269,45 @@ bool Q4Mtp::Impl::body(int n, const float* d_R, const int* ids_dev, int mode, in
             gemv_dense(tgt->head, xlast, 1, lg, c.V, s);
             if (conf_dst) gpu::top1_prob(lg, c.V, conf_dst, s);
             gpu::argmax_rows_q4(lg, 1, c.V, d_tok_out, 2048, s);
+        }
+    }
+}
+
+bool Q4Mtp::Impl::body(int n, const float* d_R, const int* ids_dev, int mode, int pos0, const int* keep_dev, int* d_tok_out, const std::function<void(const char*)>& sec, std::string& err) {
+    const int HD = c.hcD();
+    pre_attn(n, d_R, ids_dev, sec);
+    if (mode == 0) {
+        if (!attn_run(as, aw, ast, asc, pq, pk, pv, pix, n, pos0, po, s, err, aopt, nullptr)) return false;
+    } else {
+        if (!attn_window_dev(as, aw, ast, asc, win, vb, n, pq, pk, pv, pix, po, s, err)) return false;
+        if (mode == 2 && !attn_window_commit_dev(as, aw, ast, win, vb, n, keep_dev, s, err)) return false;
+    }
+    sec("attn_run");
+    post_attn(n, sec);
+    gpu::select_row(Rm, keep_dev, n, HD, Rsel, s);
+    if (d_tok_out) head_tok(Rsel, d_tok_out);
+    return true;
+}
+
+// (story-engine fork, Q4-BMTP: drafting in batch steps) body() in mode 0 over the rows of several slots: the per-row work once over all n rows, the attention per segment on
+// its slot's own state (slot 0: ast, the single request's), the head on each segment's last row -> d_segtok[j]
+bool Q4Mtp::Impl::body_seg(int n, const float* d_R, const int* ids_dev, int nseg, const int* segn, const int* segslot, const int* segpos, bool heads, const std::function<void(const char*)>& sec,
+                           std::string& err) {
+    const int HD = c.hcD();
+    pre_attn(n, d_R, ids_dev, sec);
+    size_t r = 0;
+    for (int j = 0; j < nseg; ++j) {
+        const AttnState& st = segslot[j] == 0 ? ast : ast_more[static_cast<size_t>(segslot[j] - 1)];
+        if (!attn_run(as, aw, st, asc, pq + r * 2 * c.q_dim(), pk + r * c.kv_dim(), pv + r * c.kv_dim(), pix + r * as.ix_width(), segn[j], segpos[j], po + r * c.q_dim(), s, err, aopt, nullptr)) return false;
+        r += static_cast<size_t>(segn[j]);
+    }
+    sec("attn_run");
+    post_attn(n, sec);
+    if (heads) {
+        r = 0;
+        for (int j = 0; j < nseg; ++j) {
+            r += static_cast<size_t>(segn[j]);
+            head_tok(Rm + (r - 1) * HD, d_segtok + j);
         }
     }
     return true;

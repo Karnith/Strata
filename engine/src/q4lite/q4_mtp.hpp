@@ -63,6 +63,16 @@ public:
     const float* streams() const;       // device [n][hc*D] of the last call (the drafter's own residual streams)
     const float* last_stream() const;   // the last row of streams(): the input of the next draft step
 
+    // ---- (story-engine fork, Q4-BMTP: drafting in batch steps) one drafter state per batch slot.  Slot 0 is the state above (the single request's); init_slots(S) gives slots
+    // 1..S-1 their own KV cache and indexer state (attn_state_bytes at the context; about 68 MiB each at 48K, int8 KV), the weights and the scratch stay shared.  step_segments runs
+    // ONE drafter pass (mode 0, as step) over the rows of several slots: segment j = n[j] rows of slot slot[j] at positions pos0[j] .., streams R[j] (device [n[j]][hc*D]), toks the
+    // token after each row's position (the segments one after the other).  With next_tok the head runs on each segment's last row: next_tok[j] (one host sync for all).
+    bool init_slots(int S, std::string& err);
+    int slots() const;
+    int stream_width() const;           // hc * D: the floats of one row of streams
+    void reset_slot(int k);             // slot k's drafter state empty (k = 0: reset())
+    bool step_segments(int nseg, const float* const* R, const int* n, const int* slot, const int* pos0, const int* toks, int* next_tok, std::string& err);
+
     // ---- graph-based speculative cycle (K drafts per round).  After prefill: spec_prime(pn = the first position of the next window, d1 = the first draft from the last
     // prefill step) chains the other drafts.  Each round, after Q4Engine::spec_launch(window of K + 1): spec_enqueue_wait runs (graphs) the refresh window with the true
     // residuals of the kept rows (device `keep`), the draft steps 2..K, and does the ONE host sync of the round: rep[0] = keep, rep[1 + i] = the target's token of window

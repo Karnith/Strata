@@ -63,6 +63,12 @@ public:
     virtual bool attn_seg(int il, const float* x, const float* xr, int N, int nseg, const int* slots, const int* row0, const int* n, const int* pos, float* y, cudaStream_t s, std::string& err) {
         (void)il; (void)x; (void)xr; (void)N; (void)nseg; (void)slots; (void)row0; (void)n; (void)pos; (void)y; (void)s; err = "attn_seg: not supported"; return false;
     }
+    // (story-engine fork, Q4-BMTP: drafting in batch steps) with EngineOptions::batch_spec every slot has verify buffers.  While set_seg_verify(true), gdn_seg / attn_seg run a
+    // segment of 2 or more tokens as a verify window of its slot (outputs only; the slot's state stays before the segment, its inputs are kept); a segment of one token runs as
+    // before.  commit_slot(k, pos0, n_keep, s) then keeps the first n_keep tokens of slot k's pending window (positions pos0 ..), on stream s.
+    virtual bool seg_verify_ok() const { return false; }
+    virtual void set_seg_verify(bool on) { (void)on; }
+    virtual bool commit_slot(int k, int pos0, int n_keep, cudaStream_t s, std::string& err) { (void)k; (void)pos0; (void)n_keep; (void)s; err = "commit_slot: not supported"; return false; }
     // Q4-ELASTIC: the KV pools hold at least cells positions (elastic pools map more chunks, taken from the expert tier); call between forward() calls, nothing in flight
     virtual bool ensure_ctx(int cells, std::string& err) { (void)cells; (void)err; return true; }
     // after a run of CUDA-graph decode steps (the GDN layers were not called on the host): bring the GDN layers' host position counters to `pos`

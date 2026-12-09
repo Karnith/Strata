@@ -126,6 +126,13 @@ int main() {
         const Q4Dflash2Plan tiny = q4_dflash2_plan(2500, kCompact, 256, false, 640, 213);
         CHECK(tiny.drop_df2);
     }
+    {   // (story-engine fork, Q4-BMTP) the drafter states of the extra batch slots: nothing with one slot, one drafter KV per extra slot (0.001374 MiB per context token)
+        CHECK(q4_bmtp_reserve_mib(256, 49152, 1) == 0);
+        CHECK(q4_bmtp_reserve_mib(256, 49152, 2) >= 67 + 16);
+        CHECK(q4_bmtp_reserve_mib(256, 49152, 3) >= 2 * (67 + 16));
+        CHECK(q4_bmtp_reserve_mib(256, 49152, 3) < 250);
+        CHECK(q4_bmtp_reserve_mib(256, 131072, 3) > q4_bmtp_reserve_mib(256, 49152, 3));
+    }
     if (g_bad == 0) std::printf("q4_mtp_reserve_test: ok (1024/128K %llu MiB, 512/128K %llu, 256/128K %llu, 256/8K %llu)\n", static_cast<unsigned long long>(q4_mtp_reserve_mib(1024, 131072)),
                                 static_cast<unsigned long long>(q4_mtp_reserve_mib(512, 131072)), static_cast<unsigned long long>(q4_mtp_reserve_mib(256, 131072)),
                                 static_cast<unsigned long long>(q4_mtp_reserve_mib(256, 8192)));
