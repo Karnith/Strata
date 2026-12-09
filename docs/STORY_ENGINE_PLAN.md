@@ -629,6 +629,16 @@ structured, one call a check, and lost the probabilities: their certainty line (
   reading of `BT` lines' LP is not unit-tested; it is checked on the card.
 - **Not checked yet:** on the card, and the cost: a request that asks decodes without the drafter on the single path,
   and its tokens' lines cost about 0.6 ms each on the engine's one loop.
+- **The cost, measured in Q6M** (storyaiapp on p23, 2026-12-08 15:40-15:57 PST, from the trace's `drafts=` and the
+  done lines). Its 294 decisions all asked for value probabilities. They ran alone on the single path, the drafter's,
+  and drew no drafts at all: 15,270 tokens in 112.8 s of decoding, 135 tok/s. The 65 constrained side calls without
+  the field drafted (85% accepted) at 190 tok/s. If the decisions drafted as well, about 33 s less a run (an
+  estimate). Two ways:
+  - storyaiapp asks only where it reads the probabilities;
+  - the engine keeps the probabilities of the tokens a draft window accepts. The window's verify step computes the
+    model's logits for every row anyway (`q4_mtp.cu`; `q4_lp.hpp` says "MTP windows keep no logits on the host"),
+    so an LP line per accepted token would come from the device's top entries. That is engine work in the
+    graph-captured windows. Not started.
 - **Added the same day, `allowed_top_logprobs`:** each entry also carries the alternatives the schema allows at that
   place (an option of the enum, `true` or `false`), renormalised so they sum to 1. The check is the one
   `strata_constrained` uses (below); the list is there when the schema is one that check holds, and left out from the
