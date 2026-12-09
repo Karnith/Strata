@@ -601,9 +601,14 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         }
 
         if (bm_fatal) return 1;   // Q4-BMTP: a drafter call failed in finish_admission (its ERR is out)
-        if (bmtp) {   // Q4-BMTP: the decode step with the drafter
-            if (bmtp_step()) return 1;
-            continue;
+        if (bmtp) {   // Q4-BMTP: the decode step with the drafter while at most batch_mtp_max slots decode; more: the plain step below, without proposals (the drafters skip those positions)
+            int ndec = 0;
+            for (const Sl& s : sl) if (s.st == St::Decode && !s.stop_req) ++ndec;
+            if (ndec <= cfg.batch_mtp_max) {
+                if (bmtp_step()) return 1;
+                continue;
+            }
+            for (Sl& s : sl) s.draft = -1;
         }
 
         // ---- one decode step for every decoding slot
@@ -622,7 +627,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         const int B = static_cast<int>(rows.size());
         am.assign(B, -1);
         if (!E.forward_batch(rows.data(), ids.data(), B, need_lg ? &lgall : nullptr, err, am.data())) { proto("ERR forward: %s", err.c_str()); return 1; }
-        if (rows.front() == 0 && spec) spec->reset();
+        if (rows.front() == 0 && spec && !bmtp) spec->reset();   // (Q4-BMTP: slot 0's drafter keeps its rows; the positions of this step are a gap)
         for (int r = 0; r < B; ++r) {
             const int k = rows[r];
             Sl& s = sl[k];

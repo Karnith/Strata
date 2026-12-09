@@ -109,6 +109,8 @@ services:
       # per request and one drafter pass gives the next ones (BDONE lines say drafts=<checked>:<kept>); 0 = one token per request a step
       # (as before). Not measured yet: off here (0).
       STRATA_Q4_BATCH_MTP: "${STRATA_Q4_BATCH_MTP:-0}"
+      # With batch drafting on: draft only while at most this many requests decode at once (more take the plain step). 2 here.
+      STRATA_Q4_BATCH_MTP_MAX: "${STRATA_Q4_BATCH_MTP_MAX:-2}"
       # The fork's trace line (phase 1a): 1 = one line per finished request about its slot (counts, times and hashes,
       # no text) in the server's log, /data/state/strata/runtime/launch-docker.server.log. On here while storyaiapp is tested; 0 = off.
       STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-1}"

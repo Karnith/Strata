@@ -71,6 +71,7 @@ struct ServeCfg {
     int prefix_cache_mib = 0;                         // Q4-PCACHE (q4_ckpt.hpp PrefixCache): checkpoints with their KV cells, any slot resumes them (--prefix-cache / STRATA_Q4_PREFIX_CACHE_MIB); 0 = off
     int turn_tok = 248045;                            // the token that opens a chat turn (<|im_start|>): the turn checkpoints' mark (--turn-token)
     bool batch_mtp = false;                           // (story-engine fork, Q4-BMTP, q4_serve_batch.hpp) the drafter in batch steps: one proposal per decoding slot (--batch-mtp / STRATA_Q4_BATCH_MTP=1); off = as published
+    int batch_mtp_max = 2;                            // (Q4-BMTP) draft only while at most this many slots decode (--batch-mtp-max / STRATA_Q4_BATCH_MTP_MAX; 3 at once measured slower with the drafter on an RTX 4090)
 };
 
 namespace serve_detail {

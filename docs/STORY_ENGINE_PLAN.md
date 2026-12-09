@@ -951,9 +951,11 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
   0.9 on decisions): about 200 to 245 tok/s in all, each writer about 100 to 120. One request alone with the drafter
   makes 160 to 190 today. So about +15 to +30% in all, each call slower. A read beside a writer is a separate cost
   that this does not touch (below).
-- **Built on branch `q4-batch-mtp`, 2026-12-09 (Q4-BMTP; compiled for the RTX 4090, not run on the card yet).** Off
-  unless `STRATA_Q4_BATCH_MTP=1` or `--batch-mtp`, with the drafter and `--parallel` 2 or more. When it is off the
-  engine allocates nothing more and the batch step is the same as before. What it does:
+- **Built on branch `q4-batch-mtp`, 2026-12-09 (Q4-BMTP; measured on the RTX 4090, not deployed).** Off unless
+  `STRATA_Q4_BATCH_MTP=1` or `--batch-mtp`, with the drafter and `--parallel` 2 or more. When it is off the engine
+  allocates nothing more and the batch step is the same as before. It drafts only while at most
+  `STRATA_Q4_BATCH_MTP_MAX` requests decode at once (default 2). With more, the step is the plain one. The three slots
+  stay; the setting only says when the drafter helps. What it does:
   - Every slot gets verify buffers in its recurrent and attention layers (about 38 MiB a slot, in the state arena
     before the experts), a PLE history snapshot, and its own drafter K/V (about 68 MiB a slot at 48K, added to the
     VRAM reserve: `q4_bmtp_reserve_mib`).
@@ -970,9 +972,35 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
   - Limits: a slot resumed from the prefix cache keeps whatever its drafter K/V held before, which can be another
     conversation's rows. That costs draft quality, never tokens (the target checks every proposal). A prompt read as BCO
     gives no first proposal. The batch step runs eagerly (no CUDA graph), as `forward_segments` does.
-  - To measure when the card is free: greedy tokens identical to the switch off; storyaiapp's 350-word test with one,
-    two and three at once; `drafts=` in `BDONE`. Judge it after issue 062's numbers (storyaiapp: reorder the prompts
-    first).
+  - **Measured 2026-12-09** on the RTX 4090 (engine 0.1.78-local, `--parallel 3`, 48K context, int8 KV,
+    `SOLO_AGAIN=1`, `LP_SPEC=1`). The requests are my own neutral 350-word story prompts, 500 tokens each
+    (`ignore_eos`), started together, two rounds each. Throughput in all, tok/s:
+
+    | at once | p24 (as served) | p25 (drafting at any count) | p26 (drafting at 2 or fewer) |
+    |---|---|---|---|
+    | 1, temperature 0 | 168 | 165-168 | 166-167 |
+    | 2, temperature 0 | 132-137 | 152 | 152-156 |
+    | 2, temperature 0.7 | 130-132 | 142-144 | 145-147 |
+    | 2, logprobs | 121 | 133 | 136 |
+    | 2, frequency penalty 0.5 | 129-131 | 148 | 145 |
+    | 3, temperature 0 | 181-185 | 155 | 176-183 |
+    | 3, temperature 0.7 | 170-174 | 145-150 | 172-173 |
+
+    p24 is the repeat taken right after p26, on the same day (a first p24 run before the switch gave 119-129 for two
+    and 166-175 for three: about 8% varies between starts). So: two at once +11 to +15%, three at once and one alone
+    unchanged. A lone request takes the single-request path either way.
+  - Why three at once lost with drafting: a step of six rows reads more experts, and the switch keeps 116-164 fewer
+    experts on the card (9,262 against 9,378-9,426; the slots' buffers and drafter states). The segment pass also
+    runs each slot's recurrent layers one slot after another.
+  - Kept proposals: about 55% at temperature 0 on prose (for example 169 of 309 in one request), close to the single
+    request's 52% (221 of 427).
+  - Tokens: batched requests at temperature 0 do not repeat exactly even on p24 (its two rounds part at characters
+    379-534: which rows share a step changes the arithmetic). Where p26's batch mix matched one of p24's runs, the
+    output was the same: with logprobs all 491 tokens identical and every logprob within 0.0001, and with the
+    frequency penalty all 412 tokens identical. Every logprob line on p25/p26 has the chosen token on top at temperature 0.
+    The lone request was identical in all images.
+  - Not measured: a storyaiapp replay, long prompts, a slot resumed from the prefix cache. Judge it after issue 062's
+    numbers (storyaiapp: reorder the prompts first).
 
 ### Reading the next prompt while one call writes (storyaiapp's question, 2026-12-08)
 

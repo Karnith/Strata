@@ -61480,7 +61480,7 @@
    "reads": [
     {
      "file": "engine/src/q4lite/q4_main.cpp",
-     "line": 485,
+     "line": 487,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -61496,7 +61496,35 @@
    "doc_mentions": [],
    "status": "opt-in",
    "owner": "story-engine fork",
-   "note": "(Q4-BMTP) 1 (or --batch-mtp): with the MTP drafter and --parallel 2 or more, every batch decode step checks one drafter proposal per slot (greedy: kept when the target agrees; sampled: lossless rejection sampling) and one drafter pass gives the next proposals; BDONE lines carry drafts=<checked>:<kept>. Unset or 0: the batch step decodes one token per slot without the drafter (as before). docs/STORY_ENGINE_PLAN.md, drafting in batch steps.",
+   "note": "(Q4-BMTP) 1 (or --batch-mtp): with the MTP drafter and --parallel 2 or more, a batch decode step checks one drafter proposal per slot (greedy: kept when the target agrees; sampled: lossless rejection sampling) and one drafter pass gives the next proposals, while at most STRATA_Q4_BATCH_MTP_MAX slots decode; BDONE lines carry drafts=<checked>:<kept>. Unset or 0: the batch step decodes one token per slot without the drafter (as before). docs/STORY_ENGINE_PLAN.md, drafting in batch steps.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_Q4_BATCH_MTP_MAX",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/q4lite/q4_main.cpp",
+     "line": 954,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "2",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "story-engine fork",
+   "note": "(Q4-BMTP) with STRATA_Q4_BATCH_MTP=1 (or --batch-mtp-max N): the drafter runs in batch steps only while at most N slots decode; more take the plain step (1..slots, default 2: three at once with the drafter measured 155 against 166-185 tok/s without it on an RTX 4090, 2026-12-09).",
    "retire_after": "",
    "retired_in": ""
   },

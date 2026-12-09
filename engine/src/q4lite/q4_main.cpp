@@ -120,6 +120,7 @@ struct Opts {
     int slot_ckpt = -1;                 // Q4-CKPT (story-engine fork): --slot-ckpt N checkpoints kept per slot (q4_ckpt.hpp); -1 = STRATA_Q4_SLOT_CKPT, else 0 (off)
     int decode_steps = -1;              // Q4-DSTEP (story-engine fork): --decode-steps K, decode steps per prompt chunk while a background prompt is read beside a streamed answer (q4_serve_batch.hpp); -1 = STRATA_Q4_DECODE_STEPS, else 1 (as published)
     int batch_mtp = -1;                 // Q4-BMTP (story-engine fork): --batch-mtp, the drafter in batch steps (q4_serve_batch.hpp); -1 = STRATA_Q4_BATCH_MTP (1 on), else off (as published)
+    int batch_mtp_max = -1;             // Q4-BMTP: --batch-mtp-max N, draft only while at most N slots decode; -1 = STRATA_Q4_BATCH_MTP_MAX, else 2
     int prefix_cache = -1;              // Q4-PCACHE (story-engine fork): --prefix-cache MIB of host memory for checkpoints any slot resumes (q4_ckpt.hpp PrefixCache); -1 = STRATA_Q4_PREFIX_CACHE_MIB, else 0 (off)
     int turn_token = 248045;            // --turn-token ID: the token that opens a chat turn (<|im_start|>), the turn checkpoints' mark
     long long ram_budget_mib = -1;      // --ram-budget-mib N: pinned RAM the expert tier may hold; the coldest experts beyond it are read from the model file (the SSD tier). -1 auto: physical RAM less --ram-reserve-mib (2 GiB); 0: no limit
@@ -191,6 +192,7 @@ bool parse_args(int argc, char** argv, Opts& o) {
         else if (a == "--prefix-cache") o.prefix_cache = std::atoi(next());
         else if (a == "--decode-steps") o.decode_steps = std::atoi(next());
         else if (a == "--batch-mtp") o.batch_mtp = 1;
+        else if (a == "--batch-mtp-max") o.batch_mtp_max = std::atoi(next());
         else if (a == "--turn-token") o.turn_token = std::atoi(next());
         else if (a == "--parallel" || a == "--batch" || a == "--slots") o.parallel = std::atoi(next());   // batch slots (continuous batching); 1 = one request at a time
         else if (a == "--par-test") o.par_test = true;   // --prompts FILE --gen N --parallel P: the prompts alone, then in batch slots together: per-slot ids compared, aggregate tok/s
@@ -948,8 +950,12 @@ int main(int argc, char** argv) {
         }
         if (use_mtp && eo.batch_spec && mtp.slots() >= sc.slots && sc.slots > 1) {   // Q4-BMTP (story-engine fork, q4_serve_batch.hpp): INFO says batch_mtp=1; BDONE lines carry drafts=<checked>:<kept>
             sc.batch_mtp = true;
+            int mx = o.batch_mtp_max;
+            if (mx < 0) { const char* e = std::getenv("STRATA_Q4_BATCH_MTP_MAX"); mx = (e && e[0]) ? std::atoi(e) : 2; }
+            sc.batch_mtp_max = std::min(std::max(mx, 1), sc.slots);
             sc.extra_info += " batch_mtp=1";
-            std::fprintf(stderr, "strata-q4-lite: batch drafting on: each decode step checks one drafter proposal per slot (the drafter %.1f MiB in all)\n", mtp.bytes() / 1048576.0);
+            std::fprintf(stderr, "strata-q4-lite: batch drafting on: while at most %d slots decode, each decode step checks one drafter proposal per slot (the drafter %.1f MiB in all)\n",
+                         sc.batch_mtp_max, mtp.bytes() / 1048576.0);
         }
         sc.extra_info += " logprobs=1 bt_logprobs=1";   // Q4-LP (story-engine fork, q4_lp.hpp): the server sends logprobs= / allowed= only to an engine whose INFO says so; bt_logprobs: a slot's BT lines carry them too
         if (vision_on && eng.mm_enabled()) sc.vision = &vision;
