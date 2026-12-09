@@ -638,7 +638,31 @@ structured, one call a check, and lost the probabilities: their certainty line (
   - the engine keeps the probabilities of the tokens a draft window accepts. The window's verify step computes the
     model's logits for every row anyway (`q4_mtp.cu`; `q4_lp.hpp` says "MTP windows keep no logits on the host"),
     so an LP line per accepted token would come from the device's top entries. That is engine work in the
-    graph-captured windows. Not started.
+    graph-captured windows.
+  - storyaiapp reads the probabilities on about 280 of the 294 decisions (a certainty line), so the first way gains
+    little; they asked for the second.
+- **Built (2026-12-08): `STRATA_Q4_LP_SPEC=1` (Q4-LPSPEC), off unless set.** The engine already had a cycle that brings a
+  window's logits to the host: sampling, and greedy with penalties, decide acceptance there (`spec_accept_sampled_host`;
+  for a greedy request it keeps the same tokens as the device cycle, `force_host` in the tests). A request that asks for
+  logprobs now drafts in that cycle, and each produced token's LP line is written from the window row it was decided
+  from (`SpecDecoder::emit_row`, `q4_mtp.hpp`; the rows are the raw logits, before penalties, as the LP lines always
+  were). Without the variable, or without logprobs, nothing changes. Compose passes it (`STRATA_Q4_LP_SPEC`, default 0).
+- **Measured on the card** (p24 = image 636e4bf33d34, RTX 4090, Balanced, 2026-12-08 16:20-16:45 PST): Q6M's 311
+  value-probability requests resent as sent (not streamed, temperature 0), each arm from a fresh start (an empty prefix
+  cache), scratchpad `lpspec_test.py` / `lpspec_compare.py`:
+
+  | | decoding | tok/s | drafts accepted | wall time |
+  |---|---|---|---|---|
+  | off (as p23) | 15,354 tokens in 111.2 s | 138.1 | none | 317.9 s |
+  | on | 15,364 tokens in 77.7 s | 197.7 | 10,065 of 10,354 (97.2%) | 272.1 s |
+
+  - Answers: 307 of 311 byte-identical. The 4 others differ (near-ties: a batched window's numbers are not the
+    single token's, which upstream's header already says of every drafted request).
+  - Values in the identical answers: 2,498 of 2,508 entries the same token. The probability of the top allowed option
+    moved by a median 0.00001, 0.022 at the 99th percentile, 0.078 at most. Of 2,438 entries, 5 crossed 0.8, 10
+    crossed 0.9 and 4 crossed 0.5. The large differences in `top_logprobs` are deep in the tail (logprobs -10 to -18).
+  - So the decisions' decoding takes 30% less time (33.5 s on this set, as estimated), and their probabilities come
+    from the same window logits that choose the tokens.
 - **Added the same day, `allowed_top_logprobs`:** each entry also carries the alternatives the schema allows at that
   place (an option of the enum, `true` or `false`), renormalised so they sum to 1. The check is the one
   `strata_constrained` uses (below); the list is there when the schema is one that check holds, and left out from the

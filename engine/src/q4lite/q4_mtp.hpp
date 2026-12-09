@@ -123,6 +123,10 @@ public:
     SpecDecoder(Q4Engine& e, Q4Mtp& m, int K);
     ~SpecDecoder();
     bool force_host = false;               // the host-accept cycle even for greedy requests (tests)
+    // (story-engine fork, Q4-LPSPEC) when set, decode() runs the host-accept cycle (the window's logits on the host; for greedy requests the same tokens) and hands each
+    // produced token to emit_row with its window row of logits (V floats, before penalties: the row the token was decided from) instead of to emit.  The serve sets it for
+    // a request with logprobs= under STRATA_Q4_LP_SPEC=1, so its LP lines come from the windows and the request drafts; the caller clears it after the call.
+    std::function<bool(int, const float*)> emit_row;
     void reset();                          // the engine was reset: the drafter starts empty
     void resume_at(int start);             // a request resumes at position `start` of the resident state: keeps the drafter when it covers exactly that, else resets it
     bool chunk(const int* ids, int n, int done, int next_tok, std::string& err);

@@ -6,7 +6,8 @@
 // from the token's logits before penalties, temperature and the sampling cuts.  The ids: those of allowed= (the token itself left out; the server renormalises
 // over them), else the K most likely (0..20; the token can be one of them).  "LP nan" when the row is missing or the token is out of range.
 // Which tokens get one: the first token of every request (the prompt's logits: the single request and every slot's admission) and each later token of the
-// single request (its decode runs one token at a time when logprobs are asked: MTP windows keep no logits on the host).  A slot's `BT` tokens carry theirs on
+// single request (its decode runs one token at a time when logprobs are asked: MTP windows keep no logits on the host; with STRATA_Q4_LP_SPEC=1 it drafts in the
+// host-accept cycle instead, each token's line from the window row it was decided from, lp_spec_on below).  A slot's `BT` tokens carry theirs on
 // the BT line itself, `BT <slot> <id> LP <logprob> [<id>:<logprob> ...]` (value probabilities: INFO bt_logprobs=1; the server asks a slot for logprobs past
 // the first token only then).  A request without logprobs= never reaches this file.
 #pragma once
@@ -25,6 +26,13 @@ struct LpAsk {
     std::vector<int> allowed;      // allowed=a,b,c: only these ids on the line
     bool on() const { return k >= 0; }
 };
+
+// (story-engine fork, Q4-LPSPEC) STRATA_Q4_LP_SPEC=1: the single request with logprobs= drafts with the MTP drafter, its LP lines from the windows' logits
+// (q4_mtp.hpp SpecDecoder::emit_row); unset or 0: it decodes one token at a time, as before
+inline bool lp_spec_on() {
+    static const bool on = [] { const char* e = std::getenv("STRATA_Q4_LP_SPEC"); return e != nullptr && e[0] != '\0' && e[0] != '0'; }();
+    return on;
+}
 
 // one key of a GEN line: true when it was ours (logprobs / allowed)
 inline bool lp_key(const std::string& key, const std::string& val, LpAsk& a) {

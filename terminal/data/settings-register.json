@@ -62162,6 +62162,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_Q4_LP_SPEC",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/q4lite/q4_lp.hpp",
+     "line": 33,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "bool",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "story-engine fork",
+   "note": "(Q4-LPSPEC) 1: the single request that asks for logprobs drafts with the MTP drafter, each LP line from the window row its token was decided from (the host-accept cycle; greedy requests give the same tokens); unset or 0: it decodes one token at a time (as before). docs/STORY_ENGINE_PLAN.md, value probabilities.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q4_MOE_1PASS",
    "backends": [
     "sycl"

@@ -1653,7 +1653,8 @@ bool SpecDecoder::decode(std::vector<int>& seq, int& made, int limit, const Spec
                          const std::function<bool()>& cancelled, SpecStats* st, DecodeEnd& end, std::string& err) {
     using clk = std::chrono::steady_clock;
     const int K = K_, V = eng_.vocab();
-    const bool sampled = force_host || sp.temperature > 0.0f || sp.has_penalty();
+    const bool rows_out = static_cast<bool>(emit_row);   // (story-engine fork, Q4-LPSPEC) LP lines from the window rows: the host-accept cycle keeps them on the host
+    const bool sampled = force_host || rows_out || sp.temperature > 0.0f || sp.has_penalty();
     end = DecodeEnd::Done;
     const bool use_graph = eng_.window_ok(K + 1);
     const bool use_eager = !use_graph && gpu::rdna23_mtp_on(eng_.opt.device) && eng_.eager_spec_ok(K + 1);
@@ -1856,7 +1857,8 @@ bool SpecDecoder::decode(std::vector<int>& seq, int& made, int limit, const Spec
         for (int i = 0; i < np; ++i)
             if (!stop && made < limit) {
                 ++made;
-                if (!emit(produced[i])) stop = true;
+                // (Q4-LPSPEC) produced[i] was decided from window row i (row j's input is win[j]; its logits give the token after it), untouched by make_dist
+                if (rows_out ? !emit_row(produced[i], win_lg.data() + static_cast<size_t>(i) * V) : !emit(produced[i])) stop = true;
             }
         if (stop) { gpu_suf.destroy(); end = DecodeEnd::Stopped; return true; }
     }

@@ -147,20 +147,23 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             if (is_eos(next)) { finish = "stop"; break; }
             if (in.stop.load()) { finish = "cancel"; break; }
             if (made >= limit) break;
-            if (spec && !mm_req && made == 1 && !q.lp.on()) {   // (Q4-LP: a request with logprobs decodes one token at a time, each from logits on the host)
+            if (spec && !mm_req && made == 1 && (!q.lp.on() || lp_spec_on())) {   // (Q4-LP: a request with logprobs decodes one token at a time, each from logits on the host; Q4-LPSPEC: or drafts)
                 SpecSampling sp;
                 sp.temperature = q.temperature; sp.top_p = q.top_p; sp.min_p = q.min_p; sp.top_k = q.top_k; sp.seed = q.seed;
                 sp.pen_repeat = q.pen_repeat; sp.pen_freq = q.pen_freq; sp.pen_present = q.pen_present; sp.pen_last_n = q.pen_last_n; sp.pen_from = q.pen_from;
                 SpecDecoder::DecodeEnd end = SpecDecoder::DecodeEnd::Done;
-                if (!spec->start(q.ids.data() + last_off, last_n, last_off, next, err) ||
-                    !spec->decode(s.tok, made, limit, sp, rng,
-                                  [&](int t) {
-                                      proto("T %d", t);
-                                      if (is_eos(t)) { finish = "stop"; return false; }
-                                      if (in.stop.load()) { finish = "cancel"; return false; }
-                                      return true;
-                                  },
-                                  [&]() { if (in.stop.load()) { finish = "cancel"; return true; } return false; }, &sstats, end, err)) {
+                auto go_on = [&](int t) {
+                    if (is_eos(t)) { finish = "stop"; return false; }
+                    if (in.stop.load()) { finish = "cancel"; return false; }
+                    return true;
+                };
+                if (q.lp.on()) spec->emit_row = [&](int t, const float* row) { proto_token(t, q, row, V); return go_on(t); };   // (Q4-LPSPEC) T and LP from the window row
+                const bool spec_ok = spec->start(q.ids.data() + last_off, last_n, last_off, next, err) &&
+                                     spec->decode(s.tok, made, limit, sp, rng,
+                                                  [&](int t) { proto("T %d", t); return go_on(t); },
+                                                  [&]() { if (in.stop.load()) { finish = "cancel"; return true; } return false; }, &sstats, end, err);
+                spec->emit_row = nullptr;
+                if (!spec_ok) {
                     proto("ERR mtp: %s", err.c_str());
                     return 1;
                 }
