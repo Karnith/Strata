@@ -999,8 +999,14 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
     output was the same: with logprobs all 491 tokens identical and every logprob within 0.0001, and with the
     frequency penalty all 412 tokens identical. Every logprob line on p25/p26 has the chosen token on top at temperature 0.
     The lone request was identical in all images.
-  - Not measured: a storyaiapp replay, long prompts, a slot resumed from the prefix cache. Judge it after issue 062's
-    numbers (storyaiapp: reorder the prompts first).
+  - Not measured: a storyaiapp replay, long prompts, a slot resumed from the prefix cache.
+  - **How much of storyaiapp's work it could touch (Q7A and Q7B, 2026-12-09, p26 with it off, from the trace).**
+    1,106 requests after my test (the two runs and the start of a probe; the server log has no times) made 264,270
+    tokens: 249,608 (94.5%) on the single-request path with the drafter (phases 8 and 9), 1,985 in a batch slot
+    alone, and 3,477 (1.3%, 17 requests) in a batch slot beside another request. Only those last ones would draft:
+    at 134 against 153 tok/s in all, about 3 s over both runs. Gull Rock has no cast; storyaiapp says requests
+    overlap in stories with a cast (her mind beside the cast's minds) and for the storyteller beside the steps after
+    a reply. So: leave it off, and read `beside=` from a Hollow Pass run with it off before deciding.
 
 ### Reading the next prompt while one call writes (storyaiapp's question, 2026-12-08)
 
@@ -1025,6 +1031,10 @@ From phase 7's measurements and Q6O's trace (counts only); nothing was built.
   message (message 1 in 99, message 2 in 53, the system message in 1), the tools are the same in all 153. Where the
   start matched, the prefix cache gave it back: 114 of the other 117 reused 1,024 tokens or more. Putting what stays
   the same from call to call first and what changes last is storyaiapp's choice.
+- **storyaiapp did it (its issue 062, 2026-12-09, on p26 with batch drafting off; storyaiapp's numbers).** Q7A
+  (option lists repeated, 13:24:45 to 13:42:29 PST) against Q7B (each list once, 13:42:29 to 13:59:10): fresh
+  decision prompt tokens per call 1,651 to 1,359 (-18%), over the run 663,569 to 451,364 (402 and 332 calls, which
+  differ by the replies). The checks' time per turn fell from 26.7 s to 19.4 s, with about the same findings.
 
 ### Later, each only if the numbers ask for it
 
