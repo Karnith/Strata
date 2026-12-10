@@ -545,8 +545,9 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
     (`20224 copied`). One more update arrived after its check had ended and took the solo path at once: 8.5 s,
     167 tok/s, about what the moved ones took.
   - Not measured: a whole turn. storyaiapp's replay shows that.
-- **Left off in the container by default** (`STRATA_Q4_SOLO_AGAIN`, 0 in the compose file). On since 2026-12-06 16:37 for
-  storyaiapp's replay: `STRATA_Q4_SOLO_AGAIN=1 docker-compose -f docker-compose.qwen4.yml up -d` (image p16).
+- **On in the container** (`STRATA_Q4_SOLO_AGAIN`, 1 in the compose file since 2026-12-09; before that 0, and passed
+  from the shell). Served on since 2026-12-06 16:37, first for storyaiapp's replay (image p16). Off:
+  `STRATA_Q4_SOLO_AGAIN=0 docker-compose -f docker-compose.qwen4.yml up -d`.
 
 ### The prefix cache's size: what its drops cost (Q4J and Q4K)
 
@@ -646,7 +647,8 @@ structured, one call a check, and lost the probabilities: their certainty line (
   for a greedy request it keeps the same tokens as the device cycle, `force_host` in the tests). A request that asks for
   logprobs now drafts in that cycle, and each produced token's LP line is written from the window row it was decided
   from (`SpecDecoder::emit_row`, `q4_mtp.hpp`; the rows are the raw logits, before penalties, as the LP lines always
-  were). Without the variable, or without logprobs, nothing changes. Compose passes it (`STRATA_Q4_LP_SPEC`, default 0).
+  were). Without the variable, or without logprobs, nothing changes. Compose passes it (`STRATA_Q4_LP_SPEC`, default 1
+  since 2026-12-09; served on since 2026-12-08 16:23 PST, image p24).
 - **Measured on the card** (p24 = image 636e4bf33d34, RTX 4090, Balanced, 2026-12-08 16:14-16:28 PST): Q6M's 311
   value-probability requests resent as sent (not streamed, temperature 0), each arm from a fresh start (an empty prefix
   cache), scratchpad `lpspec_test.py` / `lpspec_compare.py`:

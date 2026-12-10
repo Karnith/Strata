@@ -99,12 +99,14 @@ services:
       # back from the cache. On here (measured 2026-12-05: storyaiapp's median turn 125 -> 95 s, docs/STORY_ENGINE_PLAN.md phase 8); 0 = off.
       STRATA_Q4_SOLO_ALONE: "${STRATA_Q4_SOLO_ALONE:-1}"
       # The fork's phase 9 (with phase 8): 1 = a request that started beside another one, in a batch slot, goes back to the single-request way
-      # with the drafter once it is left alone (at most twice); the prefix cache resumes it there. Not measured yet: off here (0).
-      STRATA_Q4_SOLO_AGAIN: "${STRATA_Q4_SOLO_AGAIN:-0}"
+      # with the drafter once it is left alone (at most twice); the prefix cache resumes it there. Measured 2026-12-06 (docs/STORY_ENGINE_PLAN.md,
+      # phase 9): such a request decoded at 163-171 tok/s instead of 100-108. On here (1) since 2026-12-09, served with it since 2026-12-06; 0 = off.
+      STRATA_Q4_SOLO_AGAIN: "${STRATA_Q4_SOLO_AGAIN:-1}"
       # The fork's drafting with logprobs (Q4-LPSPEC): 1 = a single request that asks for logprobs (strata_value_probs asks for them on every
       # token) drafts with the MTP drafter, each token's logprobs from the draft window it was checked in; 0 = it decodes one token at a time
-      # (as before). Being measured (docs/STORY_ENGINE_PLAN.md, value probabilities): off by default.
-      STRATA_Q4_LP_SPEC: "${STRATA_Q4_LP_SPEC:-0}"
+      # (as before). Measured 2026-12-08 (docs/STORY_ENGINE_PLAN.md, value probabilities): 311 value-probability requests decoded at
+      # 197.7 tok/s instead of 138.1, 307 answers byte-identical. On here (1) since 2026-12-09, served with it since 2026-12-08; 0 = off.
+      STRATA_Q4_LP_SPEC: "${STRATA_Q4_LP_SPEC:-1}"
       # The fork's drafting in batch steps (Q4-BMTP): 1 = when two or more requests decode at once, each step checks one drafter proposal
       # per request and one drafter pass gives the next ones (BDONE lines say drafts=<checked>:<kept>); 0 = one token per request a step
       # (as before). Measured 2026-12-09 (docs/STORY_ENGINE_PLAN.md, problem 8): two at once 132-137 -> 152-156 tok/s in all; storyaiapp's
