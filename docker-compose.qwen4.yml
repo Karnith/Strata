@@ -107,7 +107,8 @@ services:
       STRATA_Q4_LP_SPEC: "${STRATA_Q4_LP_SPEC:-0}"
       # The fork's drafting in batch steps (Q4-BMTP): 1 = when two or more requests decode at once, each step checks one drafter proposal
       # per request and one drafter pass gives the next ones (BDONE lines say drafts=<checked>:<kept>); 0 = one token per request a step
-      # (as before). Not measured yet: off here (0).
+      # (as before). Measured 2026-12-09 (docs/STORY_ENGINE_PLAN.md, problem 8): two at once 132-137 -> 152-156 tok/s in all; storyaiapp's
+      # Hollow Pass H5 against H4, about 50 s of 23 minutes. Default 0 here; served with 1 from the shell since 2026-12-09 18:28 PST.
       STRATA_Q4_BATCH_MTP: "${STRATA_Q4_BATCH_MTP:-0}"
       # With batch drafting on: draft only while at most this many requests decode at once (more take the plain step). 2 here.
       STRATA_Q4_BATCH_MTP_MAX: "${STRATA_Q4_BATCH_MTP_MAX:-2}"

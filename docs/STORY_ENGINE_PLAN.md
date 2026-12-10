@@ -908,7 +908,7 @@ was measured with 4 slots.
   would on a dense model. Two at once batching like three needs the drafter in batch steps (problem 8 below; the
   engine refuses a draft window in a batch step today).
 
-### Drafting beside other requests on Qwen4 (problem 8): built on a branch, not measured
+### Drafting beside other requests on Qwen4 (problem 8): built on a branch, measured on the card and in a Hollow Pass run
 
 Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing built or measured).
 
@@ -951,7 +951,8 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
   0.9 on decisions): about 200 to 245 tok/s in all, each writer about 100 to 120. One request alone with the drafter
   makes 160 to 190 today. So about +15 to +30% in all, each call slower. A read beside a writer is a separate cost
   that this does not touch (below).
-- **Built on branch `q4-batch-mtp`, 2026-12-09 (Q4-BMTP; measured on the RTX 4090, not deployed).** Off unless
+- **Built on branch `q4-batch-mtp`, 2026-12-09 (Q4-BMTP; measured on the RTX 4090; served with it on since
+  2026-12-09 18:28:49 PST, image p26).** Off unless
   `STRATA_Q4_BATCH_MTP=1` or `--batch-mtp`, with the drafter and `--parallel` 2 or more. When it is off the engine
   allocates nothing more and the batch step is the same as before. It drafts only while at most
   `STRATA_Q4_BATCH_MTP_MAX` requests decode at once (default 2). With more, the step is the plain one. The three slots
@@ -988,7 +989,8 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
 
     p24 is the repeat taken right after p26, on the same day (a first p24 run before the switch gave 119-129 for two
     and 166-175 for three: about 8% varies between starts). So: two at once +11 to +15%, three at once and one alone
-    unchanged. A lone request takes the single-request path either way.
+    unchanged. A lone request takes the single-request path either way. A request in a batch slot that decodes alone
+    (while another slot reads its prompt, or after its hand-backs) drafts in the batch step too: one is at most the cap.
   - Why three at once lost with drafting: a step of six rows reads more experts, and the switch keeps 116-164 fewer
     experts on the card (9,262 against 9,378-9,426; the slots' buffers and drafter states). The segment pass also
     runs each slot's recurrent layers one slot after another.
@@ -999,7 +1001,7 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
     output was the same: with logprobs all 491 tokens identical and every logprob within 0.0001, and with the
     frequency penalty all 412 tokens identical. Every logprob line on p25/p26 has the chosen token on top at temperature 0.
     The lone request was identical in all images.
-  - Not measured: a storyaiapp replay, long prompts, a slot resumed from the prefix cache.
+  - A storyaiapp run, with its long prompts and slots resumed from the prefix cache: H5 below.
   - **How much of storyaiapp's work it could touch (Q7A and Q7B, 2026-12-09, p26 with it off, from the trace).**
     1,106 requests after my test (the two runs and the start of a probe; the server log has no times) made 264,270
     tokens: 249,608 (94.5%) on the single-request path with the drafter (phases 8 and 9), 1,985 in a batch slot
@@ -1016,6 +1018,33 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
     drafting would save about 43 to 54 s of the 24 minutes (134 or 132 against 153 or 156 tok/s in all); less where
     three decode at once (no drafting there). The A/B: the same story fresh with `STRATA_Q4_BATCH_MTP=1`, the same
     image, compared on these three speeds and `drafts=`.
+  - **Hollow Pass, H5 (2026-12-09 18:33:58 to 18:57:05 PST, p26 with it on, `BATCH_MTP_MAX=2`, otherwise as H4).**
+    Traces 6214 to 6843, all of them session `e125a6bb08111b43` (storyaiapp's playthrough). H4 is its own session too
+    (595 of its 624, the rest are side calls). Measured the same way as H4:
+
+    | | H4 (off) | H5 (on) |
+    |---|---|---|
+    | requests, tokens | 624, 189,675 | 630, 177,731 |
+    | single-request path: share, speed | 67.4%, 190.5 tok/s | 75.7%, 186.8 tok/s |
+    | batch slot alone: share, speed | 6.9%, 93.6 tok/s | 3.9%, 126.7 tok/s |
+    | batch slot beside another: share, speed | 24.2%, 65.5 tok/s | 17.5%, 77.7 tok/s |
+    | drafts kept, beside another | none | 8,503 of 12,461 (68%) |
+
+    The speeds are per request, from the `done` lines (requests of 20 tokens or more; "beside" counts requests with more
+    tokens beside another than alone: 88 and 60). Two requests beside each other: 131 against 155 tok/s in all, as in
+    the 350-word test (132-137 against 152-156). A batch slot alone, +35%: it drafts now (above). The single-request
+    path, -2%: its kept share fell from 76% to 73% (a different story, other text), and the 350-word test's lone request
+    lost at most 1% (168 against 166-167) to the experts that the slots' buffers take.
+  - What it saved in H5, from those speeds: beside another, 31,165 tokens at 131 against 155 tok/s in all, about 37 s;
+    a slot alone, 6,960 tokens at 93.6 against 126.7, about 19 s; the single-request path at most about 7 s lost. So
+    about 50 s of the 23 minutes (3 to 4%). The wall clocks (24 min 11 s and 23 min 7 s) are two different stories and
+    show none of this by themselves.
+  - Prompt reading did not change: on the single-request path 3,013 and 3,004 tok/s (requests with 2,000 fresh tokens
+    or more), in a batch slot 1,999 and 1,931. First tokens took 448 s in all against 400 s because H5 read more fresh
+    prompt (976,672 tokens against 917,631).
+  - No error in the engine log since the start. 628 requests stopped on their own; two ended on the single-request
+    path, outside the batch step: a storyteller reply the client dropped after 3,584 tokens (sent again, 2,908 tokens)
+    and H5's last side call, cancelled at 439 tokens.
 
 ### Reading the next prompt while one call writes (storyaiapp's question, 2026-12-08)
 
@@ -1065,8 +1094,8 @@ From phase 7's measurements and Q6O's trace (counts only); nothing was built.
   - Checked by `terminal/serve/test_error_text.py`: without the field the 502 is as before; with it, both ways; the
     monitor's records hold the error but not the text; false and a good answer change nothing.
   - Not taken by `/v1/responses` or `/v1/messages`.
-- MTP drafting with several requests at once on Qwen4 (problem 8). Hard. What it would take: "Drafting beside other
-  requests on Qwen4" above.
+- MTP drafting with several requests at once on Qwen4 (problem 8): built on branch `q4-batch-mtp` and measured, in
+  "Drafting beside other requests on Qwen4" above.
 - Warming the expert cache after a start (problem 12).
 - `BYIELD` in Qwen4's engine: a long prompt read gives way at a chunk boundary to a waiting request, as the Strata
   engine's does (problem 7). Then a foreground request would not wait for a background read already under way.
