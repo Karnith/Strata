@@ -1007,6 +1007,15 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
     at 134 against 153 tok/s in all, about 3 s over both runs. Gull Rock has no cast; storyaiapp says requests
     overlap in stories with a cast (her mind beside the cast's minds) and for the storyteller beside the steps after
     a reply. So: leave it off, and read `beside=` from a Hollow Pass run with it off before deciding.
+  - **Hollow Pass, H4 (2026-12-09 14:08:30 to 14:32:41 PST, p26 with it off, fresh from the start, with its cast).**
+    Traces 4439 to 5062 of the log (after storyaiapp's probe, before the graph rebuild): 624 requests, 189,675 tokens.
+    127,780 (67.4%) on the single-request path, 13,174 (6.9%) in a batch slot alone, 45,990 (24.2%, 111 requests) in
+    a batch slot beside another request. Decode speed from the `done` line after each trace (requests of 20 tokens or
+    more): single-request path 190.5 tok/s (316 requests), batch slot mostly beside another 65.5 tok/s (88 requests,
+    790 s), batch slot mostly alone 93.6 tok/s (37 requests, 103 s). If every token beside another were two at once,
+    drafting would save about 43 to 54 s of the 24 minutes (134 or 132 against 153 or 156 tok/s in all); less where
+    three decode at once (no drafting there). The A/B: the same story fresh with `STRATA_Q4_BATCH_MTP=1`, the same
+    image, compared on these three speeds and `drafts=`.
 
 ### Reading the next prompt while one call writes (storyaiapp's question, 2026-12-08)
 
