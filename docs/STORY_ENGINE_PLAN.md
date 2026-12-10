@@ -1043,8 +1043,9 @@ Written 2026-12-08 from reading the code (unconfirmed static analysis; nothing b
     or more), in a batch slot 1,999 and 1,931. First tokens took 448 s in all against 400 s because H5 read more fresh
     prompt (976,672 tokens against 917,631).
   - No error in the engine log since the start. 628 requests stopped on their own; two ended on the single-request
-    path, outside the batch step: a storyteller reply the client dropped after 3,584 tokens (sent again, 2,908 tokens)
-    and H5's last side call, cancelled at 439 tokens.
+    path, outside the batch step: a storyteller reply the client dropped after 3,584 tokens (sent again, 2,908 tokens;
+    storyaiapp's streaming check stopped a draft whose first lines were in the wrong tense) and H5's last side call,
+    cancelled at 439 tokens.
 
 ### Reading the next prompt while one call writes (storyaiapp's question, 2026-12-08)
 
