@@ -583,8 +583,25 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
     and a batch slot ends at it (a proposal is checked only when both tokens fit). The pass then holds exactly what it
     emitted but its last token, and the wrap-up reads only its own few tokens. `</think>` before the cut lifts it. Off
     (unset or 0): READY as before, so the server sends no key. Image p28 (7430e7badf25). The server's own tests of the
-    hold pass, plus one for the Qwen4 kind's GEN and BGEN lines. What is left: the card (the wrap-up's `RESUME` at the
-    cut, answers against the hold off, and the time saved).
+    hold pass, plus one for the Qwen4 kind's GEN and BGEN lines.
+  - **On the card (2026-12-11, p28, RTX 4090, my own neutral prompt, greedy, a 1,200-token budget; on and off on the
+    same image).**
+
+    | | Hold off | Hold on |
+    |---|---|---|
+    | Pause at the cut, alone | 0.35 s | under 0.06 s (not among the 3 longest) |
+    | Pause at the cut, in a batch slot beside a long reply | 0.38 s | 0.06 s |
+    | What the slot held for the wrap-up pass | 1,276 tokens, 3 past the cut; 1,274 matched | 1,273 (the prompt's 74, 1,199 of thinking); all matched |
+
+    - The pause is the wrap-up pass reading the prompt and the thinking again (a 74-token prompt has no cache entry). On,
+      the pass reads only its own few tokens.
+    - The thinking, with its wrap-up, is the same on and off (1,682 characters). The answers agree for their first 151
+      characters, then differ in wording. Off, the thinking is read again through the prompt path; on, the answer goes
+      on from the state that wrote the thinking. Each way gives the same text alone and in a slot.
+    - A 4,000-token budget the thinking did not reach: on and off byte for byte the same.
+    - Off (`STRATA_Q4_HOLD=0`): no hold line at the start, and the slot ran past the cut as before.
+    - Not measured: storyaiapp's long calls. The pause grows with what is read again; on 2026-12-11 that was 8,454
+      tokens, about 2.8 s a wrap-up. After the test, p27 serves again (without the hold).
 
 ### The prefix cache's size: what its drops cost (Q4J and Q4K)
 
