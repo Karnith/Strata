@@ -62185,6 +62185,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_Q4_HOLD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/q4lite/q4_main.cpp",
+     "line": 961,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "bool",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "story-engine fork",
+   "note": "(Q4-HOLD) 1, with --parallel 2 or more: READY says \"hold holdb\", so the server sends its thinking budget as hold=N:ID and a pass (the single request or a batch slot) ends exactly at the cut; the wrap-up pass then continues the live state instead of reading the thinking again from the last cache entry. Unset or 0: as published. docs/STORY_ENGINE_PLAN.md, phase 9.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q4_LAZY_MODULES",
    "backends": [
     "cuda-hip"

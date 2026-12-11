@@ -183,5 +183,31 @@ class SoloAndSlots(HoldBatchCase):
                 self.assertEqual(finish, "hold")
 
 
+class TheForksQwen4Engine(HoldBatchCase):
+    """(the fork) strata-q4-lite says "hold holdb" with STRATA_Q4_HOLD=1 (Q4-HOLD).  Its GEN keys are the Qwen4 kind's own (sampling_keys
+    q4s: every other key is left out), and the hold still goes on its GEN and BGEN lines: it is added per leg, after those keys."""
+
+    def test_the_qwen4_kind_sends_the_hold_on_gen_and_bgen(self):
+        self.start_hold()
+        self.engine.q4s_engine = True
+        got, finish = self.run_pass("LONGREPLY please", 64, (12, NO_ID))
+        self.assertEqual((got, finish), (REPLY[:12], "hold"))
+        results = {}
+
+        def first():
+            results["first"] = self.run_pass("LONGREPLY first", 64, None)
+
+        t = threading.Thread(target=first)
+        t.start()
+        time.sleep(0.15)
+        got, finish = self.run_pass("LONGREPLY second", 64, (20, NO_ID))     # admitted into a slot beside the first
+        t.join(30)
+        self.assertEqual((got, finish), (REPLY[:20], "hold"))
+        self.assertEqual(results["first"][0], REPLY)
+        keys = [(r[0], r[-1]) for r in self.requests() if r[-1] != "hold=None:None"]
+        self.assertIn(("GEN", "hold=12:%d" % NO_ID), keys)
+        self.assertTrue(any(k == "BGEN" and v.startswith("hold=20:") for k, v in keys), keys)
+
+
 if __name__ == "__main__":
     unittest.main()

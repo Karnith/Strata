@@ -1781,7 +1781,7 @@ bool SpecDecoder::warm(std::string& err) {
     return true;
 }
 
-bool SpecDecoder::decode(std::vector<int>& seq, int& made, int limit, const SpecSampling& sp, std::mt19937_64& rng, const std::function<bool(int)>& emit,
+bool SpecDecoder::decode(std::vector<int>& seq, int& made, const int& limit, const SpecSampling& sp, std::mt19937_64& rng, const std::function<bool(int)>& emit,
                          const std::function<bool()>& cancelled, SpecStats* st, DecodeEnd& end, std::string& err) {
     using clk = std::chrono::steady_clock;
     const int K = K_, V = eng_.vocab();

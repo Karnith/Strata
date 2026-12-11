@@ -11,6 +11,9 @@
 //   BSTOP <slot>                     end that slot at its next step (BDONE ... cancel)
 //   GEN ...                          the single request (slot 0; MTP when loaded) - only while no slot decodes (ERR GEN: batch slots busy)
 //   STOP                             ends the request being read / the solo request at its next chunk / token
+//   hold=N:ID on GEN / BGEN          (story-engine fork, Q4-HOLD: only with STRATA_Q4_HOLD=1, then READY <ctx> stop hold holdb) the server's thinking budget: the pass ends after N emitted
+//                                    tokens (the admission's included) unless token ID (</think>) came first: DONE / BDONE ... hold.  The slot then holds exactly what it emitted but the last
+//                                    token, so the server's wrap-up pass (the prompt, those tokens, the wrap-up) continues it and reads only the wrap-up.
 // One loop: new requests join between steps; each pass reads one prompt chunk (of the oldest admission, or of all the waiting ones together: one chunk of rows in all), then runs ONE decode step for every decoding slot (dense, hyper-connection,
 // router and expert work batched over the slots' tokens; the recurrences per slot).  Greedy rows take the device argmax; sampled rows / penalties use the logits on the host.
 // MTP (when loaded) runs for the single request only (the drafter holds one sequence); with the Loop on the engine has one slot and this loop is not used.
@@ -29,7 +32,8 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
     const int V = cfg.vocab, max_ctx = cfg.max_ctx, S = E.slots();
     proto("INFO engine=strata-q4-lite-serve-0 arch=qwen4exp_q4_lite backend=cuda model=%s layers=%d vocab=%d chunk=%d session_reuse=1 tier=%s vram_ranks=%d host_ranks=%d spec=%s images=%d image_solo=1 loop=0 batch_slots=%d%s",
           cfg.model_base.c_str(), cfg.layers, V, cfg.chunk, cfg.tier.c_str(), cfg.vram_ranks, cfg.host_ranks, cfg.mtp ? "mtp" : "off", cfg.vision && E.mm_enabled() ? 1 : 0, S, cfg.extra_info.c_str());
-    proto("READY %d stop", max_ctx);
+    if (cfg.hold) proto("READY %d stop hold holdb", max_ctx);   // Q4-HOLD (story-engine fork)
+    else proto("READY %d stop", max_ctx);
 
     bool mm_dirty = false;   // the engine's M-RoPE table holds a picture request's positions (picture requests run alone, as the single request)
     enum class St { Idle, Prefill, Decode };
@@ -49,6 +53,8 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         std::string held;           // a BGEN that arrived while the slot was still reading its BCO prompt
         int draft = -1;             // Q4-BMTP: the drafter's proposal for the token after `pending` (-1: none, the next step decodes one token)
         long d_off = 0, d_acc = 0;  // Q4-BMTP: drafts checked / kept in this request's slot steps (BDONE drafts=)
+        bool hold_on = false;       // Q4-HOLD: the request's hold=N:ID is on (ID not emitted yet)
+        int hold_n = 0, hold_id = -1;
     };
     std::vector<Sl> sl(S);
     std::deque<int> adm;            // slots being read, oldest first
@@ -154,6 +160,11 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         long spec_offered = 0, spec_accepted = 0;   // (story-engine fork) the drafts for DONE, counted as the single-slot loop counts them
         SpecStats sstats;
         const char* finish = "length";
+        // Q4-HOLD (story-engine fork): while the hold is on the pass emits at most `cap` tokens (the hold, within the limit) and ends there with "hold", the last token not fed;
+        // </think> turns it off and the cap goes back to the limit (the drafted windows read `cap` again at every window and token: SpecDecoder::decode).  Off: cap == limit.
+        bool hold_on = cfg.hold && q.hold_n > 0 && q.hold_id >= 0;
+        int cap = hold_on ? std::min(limit, q.hold_n) : limit;
+        auto hold_seen = [&](int t) { if (hold_on && t == q.hold_id) { hold_on = false; cap = limit; } };
         const double t1 = now_s();
         while (made < limit) {
             if (lg.size() < static_cast<size_t>(V) || !finite_row(lg.data(), V)) { finish = "nonfinite"; break; }
@@ -163,22 +174,25 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             s.tok.push_back(next);
             ++made;
             proto_token(next, q, lpr, V);
+            hold_seen(next);
             if (is_eos(next)) { finish = "stop"; break; }
             if (in.stop.load()) { finish = "cancel"; break; }
             if (made >= limit) break;
+            if (made >= cap) { finish = "hold"; break; }   // Q4-HOLD
             if (spec && !mm_req && made == 1 && (!q.lp.on() || lp_spec_on())) {   // (Q4-LP: a request with logprobs decodes one token at a time, each from logits on the host; Q4-LPSPEC: or drafts)
                 SpecSampling sp;
                 sp.temperature = q.temperature; sp.top_p = q.top_p; sp.min_p = q.min_p; sp.top_k = q.top_k; sp.seed = q.seed;
                 sp.pen_repeat = q.pen_repeat; sp.pen_freq = q.pen_freq; sp.pen_present = q.pen_present; sp.pen_last_n = q.pen_last_n; sp.pen_from = q.pen_from;
                 SpecDecoder::DecodeEnd end = SpecDecoder::DecodeEnd::Done;
                 auto go_on = [&](int t) {
+                    hold_seen(t);
                     if (is_eos(t)) { finish = "stop"; return false; }
                     if (in.stop.load()) { finish = "cancel"; return false; }
                     return true;
                 };
                 if (q.lp.on()) spec->emit_row = [&](int t, const float* row) { proto_token(t, q, row, V); return go_on(t); };   // (Q4-LPSPEC) T and LP from the window row
                 const bool spec_ok = spec->start(q.ids.data() + last_off, last_n, last_off, next, err) &&
-                                     spec->decode(s.tok, made, limit, sp, rng,
+                                     spec->decode(s.tok, made, cap, sp, rng,
                                                   [&](int t) { proto("T %d", t); return go_on(t); },
                                                   [&]() { if (in.stop.load()) { finish = "cancel"; return true; } return false; }, &sstats, end, err);
                 spec->emit_row = nullptr;
@@ -189,6 +203,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
                 for (int j = 0; j < 8; ++j) { spec_offered += sstats.tried[j]; spec_accepted += sstats.accepted[j]; }   // (story-engine fork) as q4_serve.hpp
                 spec_offered += sstats.ext_drafted; spec_accepted += sstats.ext_accepted;
                 s.fed = E.pos();
+                if (end == SpecDecoder::DecodeEnd::Done && hold_on && made >= cap && made < limit) finish = "hold";   // Q4-HOLD: the windows stopped at the cut
                 if (end != SpecDecoder::DecodeEnd::NeedPlain) break;
                 if (!E.forward(&s.tok.back(), 1, 1, &lg, err)) { proto("ERR forward: %s", err.c_str()); return 1; }
                 s.fed = E.pos();
@@ -244,6 +259,9 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         s.T0 = T0;
         s.limit = std::min(q.max_new, std::max(0, max_ctx - T0 - 1));
         s.made = 0;
+        s.hold_on = cfg.hold && q.hold_n > 0 && q.hold_id >= 0;   // Q4-HOLD
+        s.hold_n = q.hold_n;
+        s.hold_id = q.hold_id;
         s.stop_req = false;
         s.t_prompt0 = now_s();
         s.co = co;
@@ -311,8 +329,10 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             made = 1;
             s.made = 1;
             proto_token(next, s.q, lpr, V);
+            if (s.hold_on && next == s.hold_id) s.hold_on = false;   // Q4-HOLD
             if (is_eos(next)) finish = "stop";
             else if (s.limit <= 1) finish = "length";
+            else if (s.hold_on && s.hold_n <= 1) finish = "hold";   // Q4-HOLD: the cut at the first token
             else if (in.stop.load()) finish = "cancel";
             else { goes_on = true; s.pending = next; }
         }
@@ -382,7 +402,8 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             Sl& s = sl[k];
             if (s.st != St::Decode) continue;
             if (s.stop_req) { end_slot(k, "cancel"); continue; }
-            const bool dr = s.draft >= 0 && s.limit - s.made >= 2 && E.slot_pos(k) + 2 <= max_ctx;
+            const int cap = s.hold_on ? std::min(s.limit, s.hold_n) : s.limit;   // Q4-HOLD: no proposal when its token would pass the cut
+            const bool dr = s.draft >= 0 && cap - s.made >= 2 && E.slot_pos(k) + 2 <= max_ctx;
             vs.push_back(k);
             vl.push_back(dr ? 2 : 1);
             vp0.push_back(E.slot_pos(k));
@@ -475,8 +496,10 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
                 ++s.made;
                 if (vlp[2 * j + i].empty()) proto("BT %d %d", k, t);
                 else proto("BT %d %d %s", k, t, vlp[2 * j + i].c_str());
+                if (s.hold_on && t == s.hold_id) s.hold_on = false;   // Q4-HOLD
                 if (is_eos(t)) { end_slot(k, "stop"); ended = true; }
                 else if (s.made >= s.limit) { end_slot(k, "length"); ended = true; }
+                else if (s.hold_on && s.made >= s.hold_n) { end_slot(k, "hold"); ended = true; }   // Q4-HOLD: the slot holds all it emitted but this token
             }
             if (!ended) s.pending = prod[2 * j + pn[j] - 1];
         }
@@ -649,8 +672,10 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
             ++s.made;
             if (lpl.empty()) proto("BT %d %d", k, next);
             else proto("BT %d %d %s", k, next, lpl.c_str());
+            if (s.hold_on && next == s.hold_id) s.hold_on = false;   // Q4-HOLD
             if (is_eos(next)) end_slot(k, "stop");
             else if (s.made >= s.limit) end_slot(k, "length");
+            else if (s.hold_on && s.made >= s.hold_n) end_slot(k, "hold");   // Q4-HOLD
             else s.pending = next;
         }
     }

@@ -115,6 +115,10 @@ services:
       STRATA_Q4_BATCH_MTP: "${STRATA_Q4_BATCH_MTP:-1}"
       # With batch drafting on: draft only while at most this many requests decode at once (more take the plain step). 2 here.
       STRATA_Q4_BATCH_MTP_MAX: "${STRATA_Q4_BATCH_MTP_MAX:-2}"
+      # The fork's thinking-budget hold (Q4-HOLD): 1 = a reply whose thinking reaches its budget stops exactly at the cut, so the
+      # wrap-up continues where it stopped; 0 = the engine runs a few tokens past the cut and the wrap-up reads the whole thinking
+      # again (as before). Off (0) until measured on the card (docs/STORY_ENGINE_PLAN.md, phase 9). On: STRATA_Q4_HOLD=1 docker-compose ... up -d
+      STRATA_Q4_HOLD: "${STRATA_Q4_HOLD:-0}"
       # The fork's trace line (phase 1a): 1 = one line per finished request about its slot (counts, times and hashes,
       # no text) in the server's log, /data/state/strata/runtime/launch-docker.server.log. On here while storyaiapp is tested; 0 = off.
       STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-1}"

@@ -72,6 +72,8 @@ struct ServeCfg {
     int turn_tok = 248045;                            // the token that opens a chat turn (<|im_start|>): the turn checkpoints' mark (--turn-token)
     bool batch_mtp = false;                           // (story-engine fork, Q4-BMTP, q4_serve_batch.hpp) the drafter in batch steps: one proposal per decoding slot (--batch-mtp / STRATA_Q4_BATCH_MTP=1); off = as published
     int batch_mtp_max = 2;                            // (Q4-BMTP) draft only while at most this many slots decode (--batch-mtp-max / STRATA_Q4_BATCH_MTP_MAX; 3 at once measured slower with the drafter on an RTX 4090)
+    bool hold = false;                                // (story-engine fork, Q4-HOLD, q4_serve_batch.hpp) READY says "hold holdb": the server sends its thinking budget as hold=N:ID and a pass ends
+                                                      // exactly at the cut, so the wrap-up continues the live state (STRATA_Q4_HOLD=1, --parallel 2 or more); off = as published
 };
 
 namespace serve_detail {
@@ -162,6 +164,7 @@ struct GenReq {
     bool ckpt = true;          // Q4-CKPT: ckpt=0, no turn checkpoint for this prompt (strata_checkpoint: false)
     LpAsk lp;                  // Q4-LP (story-engine fork, q4_lp.hpp): logprobs=K / allowed=..., an LP line after a token
     bool bg = false;           // Q4-DSTEP (story-engine fork): bg=1, the request is background work (strata_priority); its prompt read gives way to the answers being streamed (--decode-steps)
+    int hold_n = 0, hold_id = -1;   // Q4-HOLD (story-engine fork): hold=N:ID, the pass ends after N emitted tokens unless token ID (</think>) came first (finish "hold"); 0: none
     std::vector<int> ids;
     bool has_penalty() const { return pen_repeat != 1.0f || pen_freq != 0.0f || pen_present != 0.0f; }
 };
@@ -225,6 +228,19 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
         else if (key == "pin") r.pin = static_cast<int>(d);            // Q4-CKPT (ignored without --slot-ckpt)
         else if (key == "ckpt") r.ckpt = d != 0.0;
         else if (key == "bg") r.bg = d != 0.0;                           // Q4-DSTEP (sent only to an engine whose INFO says decode_steps)
+        else if (key == "hold") {                                         // Q4-HOLD (sent only to an engine whose READY says hold)
+            const size_t c = val.find(':');
+            char* e1 = nullptr;
+            char* e2 = nullptr;
+            const std::string sn = c == std::string::npos ? std::string() : val.substr(0, c), si = c == std::string::npos ? std::string() : val.substr(c + 1);
+            const long hn = std::strtol(sn.c_str(), &e1, 10), hi = std::strtol(si.c_str(), &e2, 10);
+            if (sn.empty() || si.empty() || *e1 || *e2 || hn < 1 || hi < 0) {
+                err = "bad hold " + val + " (hold=N:ID)";
+                return false;
+            }
+            r.hold_n = static_cast<int>(hn);
+            r.hold_id = static_cast<int>(hi);
+        }
         else if (lp_key(key, val, r.lp)) continue;                        // Q4-LP: logprobs= / allowed=
         else if (key == "loop_cd_omega" || key == "loop_cd_thinking") continue;   // the owner's Loop has its own </think> gate: nothing to set per request
         else if (key == "thinking" || key == "pcie_frac" || key == "spec_min_p" || key == "prefill_pipe") continue;   // not ours (the template is Python-side) / tuning keys of other engines

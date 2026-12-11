@@ -957,6 +957,11 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "strata-q4-lite: batch drafting on: while at most %d slots decode, each decode step checks one drafter proposal per slot (the drafter %.1f MiB in all)\n",
                          sc.batch_mtp_max, mtp.bytes() / 1048576.0);
         }
+        if (sc.slots > 1) {   // Q4-HOLD (story-engine fork, q4_serve_batch.hpp): off unless STRATA_Q4_HOLD=1; READY then says "hold holdb" and the server sends its thinking budget as hold=N:ID
+            const char* e = std::getenv("STRATA_Q4_HOLD");
+            sc.hold = e && e[0] && e[0] != '0';
+            if (sc.hold) std::fprintf(stderr, "strata-q4-lite: thinking budget hold on: a pass ends exactly at the server's cut, so its wrap-up continues the slot\n");
+        }
         sc.extra_info += " logprobs=1 bt_logprobs=1";   // Q4-LP (story-engine fork, q4_lp.hpp): the server sends logprobs= / allowed= only to an engine whose INFO says so; bt_logprobs: a slot's BT lines carry them too
         if (vision_on && eng.mm_enabled()) sc.vision = &vision;
         // After an "ERR ..." line the serve loop returns 1, but the reader thread of LineInput is still blocked in getline(std::cin) on the Control's open pipe and holds the stdin lock; the libc exit() that

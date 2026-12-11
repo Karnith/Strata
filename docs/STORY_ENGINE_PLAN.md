@@ -576,6 +576,15 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
     phase 9 moves it (trace 11247: about 5 s). The log holds 140 wrap-ups in 12,068 requests (61 at 4,096, 32 at
     1,024, 14 at 8,192): about 145 s in all, a few seconds a story run. The fix would be an engine stop exactly at the
     budget (the `hold=` key strata-q4-lite does not take) so the next pass continues the slot; not started.
+  - **The hold (Q4-HOLD, built 2026-12-11, not yet run on the card).** Upstream's server already sends its budget as
+    `hold=N:ID` (the tokens left, and `</think>`) to an engine whose READY says `hold holdb`, and continues a pass that
+    ended with finish `hold` from the live session. strata-q4-lite now takes the key with `STRATA_Q4_HOLD=1` (and
+    `--parallel` 2 or more): the single request's drafted windows read the cut as their limit, so none runs past it,
+    and a batch slot ends at it (a proposal is checked only when both tokens fit). The pass then holds exactly what it
+    emitted but its last token, and the wrap-up reads only its own few tokens. `</think>` before the cut lifts it. Off
+    (unset or 0): READY as before, so the server sends no key. Image p28 (7430e7badf25). The server's own tests of the
+    hold pass, plus one for the Qwen4 kind's GEN and BGEN lines. What is left: the card (the wrap-up's `RESUME` at the
+    cut, answers against the hold off, and the time saved).
 
 ### The prefix cache's size: what its drops cost (Q4J and Q4K)
 

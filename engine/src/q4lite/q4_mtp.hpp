@@ -127,6 +127,7 @@ void spec_accept_sampled_host(const float* win_lg, int N, int V, const int* win,
 // forward, so nothing else may run on the engine in between.  decode() then runs rounds: seq = the history INCLUDING the pending token (emitted, counted in `made`, not yet fed);
 // every produced token goes to seq, to `made` (up to `limit`) and to emit(); emit returning false ends the call (Stopped).  NeedPlain: there is no room for a window (or no window
 // graphs): the caller feeds seq.back() through Q4Engine::forward and goes on one token at a time.
+// `limit` is read again at every window and every emitted token (story-engine fork, Q4-HOLD): emit() may raise it, the thinking budget's cut giving way to max_new once </think> came.
 class SpecDecoder {
 public:
     enum class DecodeEnd { Done, Stopped, Cancel, NeedPlain };
@@ -141,7 +142,7 @@ public:
     void resume_at(int start);             // a request resumes at position `start` of the resident state: keeps the drafter when it covers exactly that, else resets it
     bool chunk(const int* ids, int n, int done, int next_tok, std::string& err);
     bool start(const int* ids, int n, int done, int first_tok, std::string& err);
-    bool decode(std::vector<int>& seq, int& made, int limit, const SpecSampling& sp, std::mt19937_64& rng, const std::function<bool(int)>& emit,
+    bool decode(std::vector<int>& seq, int& made, const int& limit, const SpecSampling& sp, std::mt19937_64& rng, const std::function<bool(int)>& emit,
                 const std::function<bool()>& cancelled, SpecStats* st, DecodeEnd& end, std::string& err);
     int drafter_pos() const { return mtp_pos_; }
     // host draft sources (q4_draft.hpp): off unless set (`--lookup`, `--num-draft`).  capacity: history tokens the suffix index holds (max context + slack)
