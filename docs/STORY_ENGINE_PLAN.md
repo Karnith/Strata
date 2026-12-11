@@ -1206,6 +1206,15 @@ Problems 9 and 13 are watched, not built for. Phase 0 tells whether Qwen4 has th
     torch), and the fork has not changed its folders.
   - `local-qwen4-35b` was fast-forwarded to the branch on 2026-12-08 after the whole check and storyaiapp's verdict on
     p22. The way back is p21 (`localhost/strata-qwen4:0.2.28-fork-p21`, commit 74b6c738c).
+  - The whole check again on 2026-12-11, at 3e6b135e6 (batch drafting, its compose defaults and the phase 9
+    diagnosis). The same containers, now run side by side in shards (12 minutes in all). py-tests 1 failed of 6,163,
+    py-serve none of 2,913, py-tools 2 of 2,697. snapshot 80 passed, host-test 2,598 passed with host-typecheck and
+    host-build, cmake-cpu 494 targets and 208 tests with none failed. docs 7 of 7 and app-gate 7 of 7 on Windows.
+    py-optional did not run (torch). Two of the failures (`kv_streaming_wanted` for Unsloth budget models, and the
+    bench's redaction of names) fail the same way on upstream main (2026-12-08). The third, a SYCL test, expects the
+    folder above the checkout to be the one mounted at `/work`. The script had cloned into `/work` itself. With the
+    clone elsewhere it passed. The fork does not change `terminal/tools`.
+  - `sync-0.2.29` was fast-forwarded to `q4-batch-mtp` (3e6b135e6) on 2026-12-11 after that check. Local, not pushed.
 - If this becomes its own project for others: its own name with credit to Strata (MIT), a stated scope (NVIDIA,
   Linux and WSL, Docker), and upstream's update feed switched off or pointed at our own builds.
 
