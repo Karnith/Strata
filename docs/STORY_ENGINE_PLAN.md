@@ -602,6 +602,9 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
     - Off (`STRATA_Q4_HOLD=0`): no hold line at the start, and the slot ran past the cut as before.
     - Not measured: storyaiapp's long calls. The pause grows with what is read again; on 2026-12-11 that was 8,454
       tokens, about 2.8 s a wrap-up. After the test, p27 serves again (without the hold).
+  - **Served for storyaiapp since 2026-12-11 12:38 PST** (p28 as `:0.2.29-fork`, `STRATA_Q4_HOLD=1` from the shell; the
+    compose default stays 0 until storyaiapp's numbers). Off again: `docker-compose -f docker-compose.qwen4.yml up -d`
+    without the variable. The way back to the image before: p27 (0ffef4a175b1).
 
 ### The prefix cache's size: what its drops cost (Q4J and Q4K)
 
