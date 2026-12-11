@@ -548,6 +548,14 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
 - **On in the container** (`STRATA_Q4_SOLO_AGAIN`, 1 in the compose file since 2026-12-09; before that 0, and passed
   from the shell). Served on since 2026-12-06 16:37, first for storyaiapp's replay (image p16). Off:
   `STRATA_Q4_SOLO_AGAIN=0 docker-compose -f docker-compose.qwen4.yml up -d`.
+- **Open (2026-12-11, from the trace and the logs; cause not found).** Three requests in slot 1 or 2 made thousands of
+  tokens alone without moving: two storyteller calls with an 8,192-token thinking budget (traces 8601 and 11247: 5,440
+  and 4,359 tokens alone; in the second, 34 s at about 123 tok/s against about 163 on the solo path) and one side call
+  in H4 (2,615). Each moved once (`back=1`), at its budget's wrap-up pass. The engine log shows that pass read back into
+  its slot first (resumed at 13,056, 21,493 tokens shared) and then moved to slot 0, reading its 8,450 written tokens
+  again (about 4 s without a token). Requests in slot 0 moved as expected (a median of 6 to 9 tokens alone). Reading
+  `_may_go_solo`, `_session_solo` and `bmtp_step`'s `stop_req` found no rule that keeps them there. Cost in trace
+  11247: about 10 s. Next: a reproduction with the server's `btrace`, when the card is free.
 
 ### The prefix cache's size: what its drops cost (Q4J and Q4K)
 
