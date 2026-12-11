@@ -2249,6 +2249,21 @@ class StrataEngine:
         with self.slot_cv:
             return sum(1 for b in self.slot_busy if b) == 1 and self.waiting == 0
 
+    SOLO_STUCK_NOTE = 64    # (the fork) STRATA_SLOT_TRACE: tokens alone in a slot without a move before the server says why
+
+    def _solo_again_state(self, left: int, times: int, embeddings) -> str:
+        """(The fork) STRATA_SLOT_TRACE: every condition _may_go_solo reads, for a request that stays alone in a slot
+        (docs/STORY_ENGINE_PLAN.md, phase 9's open finding).  Counts and flags only."""
+        with self.slot_cv:
+            busy = [b for b, v in enumerate(self.slot_busy) if v]
+            waiting, admitting = self.waiting, getattr(self, "admitting", None)
+            releasing = sorted(getattr(self, "slot_releasing", ()) or ())
+        return (f"pictures={bool(embeddings)} moves={times}/{self.SOLO_AGAIN_MAX} left={left} "
+                f"slot_cache={bool((self.info or {}).get('slot_cache'))} solo_again={slot_sessions.solo_again(self)} "
+                f"parallel_solo_off={os.environ.get('STRATA_PARALLEL_SOLO') == '0'} slot_read={self.slot_read} "
+                f"several={self._several_chats() if self.slot_read else '-'} busy={busy} waiting={waiting} "
+                f"admitting={admitting} releasing={releasing}")
+
     # INFO slot_read=1: the engine reads the next turn of a conversation in the slot that holds it - no copy to its
     # main sessions and back, no other slot stopped (BGEN ... slot_read=1; it answers DONE and BADM without a token).
     # While several conversations are going on - requests in two or more slots within PARALLEL_STICKY_S seconds
@@ -2703,6 +2718,7 @@ class StrataEngine:
                             generated=len(out))
                 gen0 = len(out) - 1 if adm_tok else len(out)   # the admission's own token: the slot feeds it first
                 going_solo = False
+                alone_run, solo_asked_at = 0, 0     # (the fork) STRATA_SLOT_TRACE: tokens in a row made alone in this slot; when the move was asked
                 while True:
                     try:
                         line = sq[slot].get(timeout=10.0)
@@ -2731,6 +2747,7 @@ class StrataEngine:
                             with self.slot_cv:
                                 alone = sum(1 for b in self.slot_busy if b) == 1 and self.waiting == 0
                             slot_trace.count(cancel, "alone" if alone else "beside")
+                            alone_run = alone_run + 1 if alone else 0
                         if cancel.is_set():
                             if not stop_sent:
                                 self._send_for(born, f"BSTOP {slot}")
@@ -2740,7 +2757,14 @@ class StrataEngine:
                         if not going_solo and not stop_sent and self._may_go_solo(int(max_new) - len(out), solo_again,
                                                                                   embeddings):
                             self._send_for(born, f"BSTOP {slot}")   # alone now: on with the drafts (below)
-                            going_solo = True
+                            going_solo, solo_asked_at = True, len(out)
+                        elif slot_trace.ON and not going_solo and alone_run == self.SOLO_STUCK_NOTE:
+                            # (the fork) phase 9's open finding: a request alone this long in a slot should have moved: say why not
+                            print(f"[strata] phase 9: slot {slot} made {alone_run} tokens alone and stays (stop_sent={stop_sent} "
+                                  f"{self._solo_again_state(int(max_new) - len(out), solo_again, embeddings)})", flush=True)
+                        elif slot_trace.ON and going_solo and len(out) - solo_asked_at == self.SOLO_STUCK_NOTE:
+                            print(f"[strata] phase 9: slot {slot} was stopped for the solo path {self.SOLO_STUCK_NOTE} tokens ago "
+                                  "and still decodes", flush=True)
                     elif line.startswith("BDONE "):
                         phase = "none"
                         f = line.split()
@@ -2752,8 +2776,12 @@ class StrataEngine:
                             self.slot_held[slot] = []
                             raise EngineNonFinite("the engine's logits became non-finite (#879)")
                         self._raise_if_closed_under(f[3] if len(f) > 3 else None, cancel)   # #6055
-                        if (going_solo and f[3:4] == ["cancel"] and not cancel.is_set() and len(out) < int(max_new)
-                                and not (out and out[-1] in self.batch_eos_ids)):
+                        moving = (going_solo and f[3:4] == ["cancel"] and not cancel.is_set() and len(out) < int(max_new)
+                                  and not (out and out[-1] in self.batch_eos_ids))
+                        if slot_trace.ON and going_solo and not moving:     # (the fork) phase 9's open finding
+                            print(f"[strata] phase 9: slot {slot} was stopped for the solo path and ended {' '.join(f[2:4])} "
+                                  f"(cancelled={cancel.is_set()} out={len(out)} max_new={int(max_new)})", flush=True)
+                        if moving:
                             # the solo path continues it: the engine copies the slot's sessions back (all but the
                             # last token are in them) and decodes with MTP drafts again
                             carry_leg(carry, self.last)         # #1869: the solo path's DONE replaces these figures

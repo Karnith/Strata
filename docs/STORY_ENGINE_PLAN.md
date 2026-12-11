@@ -555,7 +555,27 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
   its slot first (resumed at 13,056, 21,493 tokens shared) and then moved to slot 0, reading its 8,450 written tokens
   again (about 4 s without a token). Requests in slot 0 moved as expected (a median of 6 to 9 tokens alone). Reading
   `_may_go_solo`, `_session_solo` and `bmtp_step`'s `stop_req` found no rule that keeps them there. Cost in trace
-  11247: about 10 s. Next: a reproduction with the server's `btrace`, when the card is free.
+  11247: about 10 s.
+  - **Not reproduced (2026-12-11, the card free, my own neutral prompts, `scratchpad/p9_repro.py`, `p9_busy.py`).** In
+    every run the long request moved within 1 to 4 tokens of being alone: in slot 0 or slot 2; thinking with a budget;
+    beside a story call and short calls coming and going for 22 to 28 s; with storyaiapp's writing fields
+    (`top_p`, `top_k`, `presence_penalty`, `strata_thinking`, `strata_prefix`) and a 21,552-token prompt; and beside
+    decision calls (`strata_constrained`, `strata_value_probs`, `strata_format_position`) after its session ran alone.
+    The server was not idle before trace 11247 either (a request every one to two minutes from 10:59 UTC).
+  - **A line that says why, with `STRATA_SLOT_TRACE` on (2026-12-11).** A request that makes 64 tokens in a row alone
+    in a slot without a move prints `[strata] phase 9: slot N made 64 tokens alone and stays (...)` with every
+    condition `_may_go_solo` reads (moves, tokens left, the switches, busy slots, waiting, admitting, releasing). One
+    stopped for the move that still decodes 64 tokens later prints that, and one whose stop ends otherwise prints its
+    BDONE. Nothing changes without the trace. `test_parallel_yield.py` checks both ways.
+  - **The wrap-up re-reads the thinking (found on the way).** At a thinking budget the next pass's prompt is the prompt,
+    the thinking and the wrap-up. strata-q4-lite continues from what a slot holds only when its tokens begin the new
+    prompt. It has decoded past the cut by then (the stop arrives a few tokens late; a drafted window keeps several at
+    once), so it resumes from the last cache entry (the prompt's end) and reads the whole thinking again: calls 2 and
+    3 of 2026-12-11 (8,454 tokens, about 2.8 s each), and the 1,500- and 4,000-token budgets of my runs. A request in a
+    slot pays twice: its own slot is freed only at its BDONE, so the wrap-up pass is read in that slot again, then
+    phase 9 moves it (trace 11247: about 5 s). The log holds 140 wrap-ups in 12,068 requests (61 at 4,096, 32 at
+    1,024, 14 at 8,192): about 145 s in all, a few seconds a story run. The fix would be an engine stop exactly at the
+    budget (the `hold=` key strata-q4-lite does not take) so the next pass continues the slot; not started.
 
 ### The prefix cache's size: what its drops cost (Q4J and Q4K)
 

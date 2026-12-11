@@ -340,6 +340,33 @@ class ParallelServiceYield(tp.FakeEngineCase):
         self.assertEqual(kinds[-1], "BGEN", kinds)           # as before: no GEN after the slots
         self.assertEqual(kinds.count("GEN"), 1, kinds)
 
+    def phase_9_lines(self, again):
+        """(The fork) STRATA_SLOT_TRACE on, the note after 3 tokens alone: the server's "phase 9:" lines."""
+        import contextlib
+        import io
+        from serve import server, slot_trace
+        out = io.StringIO()
+        with mock.patch.object(slot_trace, "ON", True), mock.patch.object(server.StrataEngine, "SOLO_STUCK_NOTE", 3), \
+                contextlib.redirect_stdout(out):
+            kinds = self.left_alone_on_qwen4(again)
+        return kinds, [x for x in out.getvalue().splitlines() if x.startswith("[strata] phase 9:")]
+
+    def test_qwen4_a_request_that_stays_alone_says_why(self):
+        """Phase 9's open finding (docs/STORY_ENGINE_PLAN.md): a request alone in its slot SOLO_STUCK_NOTE tokens in a
+        row without a move prints every condition the move reads, once."""
+        kinds, said = self.phase_9_lines(False)
+        self.assertEqual(kinds[-1], "BGEN", kinds)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("made 3 tokens alone and stays", said[0])
+        self.assertIn("solo_again=False", said[0])           # the switch is off: that is the reason
+        self.assertIn("moves=0/2", said[0])
+        self.assertIn("busy=[", said[0])
+
+    def test_qwen4_a_request_that_moves_says_nothing(self):
+        kinds, said = self.phase_9_lines(True)
+        self.assertEqual(kinds[-1], "GEN", kinds)
+        self.assertEqual(said, [])
+
     def test_next_turn_goes_back_to_its_slot(self):
         self.start(2)
         a = "conversation A, first turn"
