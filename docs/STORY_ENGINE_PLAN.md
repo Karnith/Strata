@@ -621,6 +621,10 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
     - The long call's text differs between runs in both switched columns (greedy, but where it changes between the
       solo path and a slot changes the arithmetic); alone, both runs gave the same text. Every long call ran to 1,500.
     - Not measured: storyaiapp's own calls. After the test p28 serves again as before (`STRATA_Q4_HOLD=1`).
+  - **Served for storyaiapp since 2026-12-14 10:18 PST** (p29 as `:0.2.29-fork`, with `STRATA_Q4_HOLD=1
+    STRATA_SESSION_WAIT_CONTINUES=1 STRATA_Q4_SOLO_AGAIN_SLOT0=1` from the shell; the compose defaults stay 0, so a plain
+    `up -d` turns all three off). The way back: p28 (7430e7badf25) with `STRATA_Q4_HOLD=1`. After storyaiapp's next run:
+    the side calls' `wait_slot`, the long calls' speed and `back0=`, and the `phase 9:` lines.
   - **The wrap-up re-reads the thinking (found on the way).** At a thinking budget the next pass's prompt is the prompt,
     the thinking and the wrap-up. strata-q4-lite continues from what a slot holds only when its tokens begin the new
     prompt. It has decoded past the cut by then (the stop arrives a few tokens late; a drafted window keeps several at
