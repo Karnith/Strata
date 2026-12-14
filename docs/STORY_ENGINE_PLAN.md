@@ -584,9 +584,43 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
        tokens with the slot in most of them). 132 side calls waited 1 s or more, 525 s in all.
     - The original finding (a request alone in slot 1 or 2 that had moved once or never) did not come back: no line
       with fewer than 2 moves, and of the 147 requests 64+ tokens alone in a slot, all but one had moved twice.
-    - Not built. Two changes would answer it: a session request waits for its slot only when its prompt goes on from
-      what the slot holds (a short side call shares a few tokens with it); and a move from batch slot 0 is not
-      counted (the solo path is slot 0 too: the engine continues it without reading anything again).
+    - Two changes answer it: a session request waits for its slot only when its prompt goes on from what the slot
+      holds (a short side call shares a few tokens with it); and a move from batch slot 0 is not counted (the solo
+      path is slot 0 too: the engine continues it without reading anything again). Built as phase 9b (below).
+  - **Phase 9b (built 2026-12-14 on branch `phase9b`, image p29 65b7c40c6ad2; two switches, both off unless set).**
+    - `STRATA_SESSION_WAIT_CONTINUES=1`, with the prefix cache on: a request waits for its session's busy slot only
+      when its prompt continues the prompt that slot reads. Any other prompt takes a free slot at once. strata-q4-lite
+      goes on from a slot's live state only for a prompt that starts with all of it; any other prompt resumes from the
+      prefix cache, which every slot shares, so waiting gains it nothing.
+    - `STRATA_Q4_SOLO_AGAIN_SLOT0=1`, with phase 9: a move from batch slot 0 back to the solo path does not count
+      toward the two (at most 16 such moves). The solo path is slot 0's conversation, so the engine goes on from the
+      live state. The trace line gets `back0=` (of `back`, the moves from slot 0) once there was one.
+    - Tests: the wait rule and the switches; a long reply pushed into slot 0 three times by the fake engine (back to
+      the solo path three times with the switch, twice without); a session's short request beside its long one (no
+      wait with the switch, the whole wait without). py-serve in Linux containers at ef2b54e7a: 2,924 passed, none
+      failed.
+  - **On the card (2026-12-14, p29, RTX 4090, my own neutral prompts, greedy, effort none).** A long call cut at 1,500
+    tokens, and four short calls of the same session: the first at 2 s, each next one 2.5 s after the last ended. Two
+    runs a setting, each on a fresh start (the cache empty); the column without short calls is the same long call alone.
+
+    | | Switches off | Switches on | No short calls |
+    |---|---|---|---|
+    | The long call | 13.6, 13.2 s | 9.3, 9.8, 9.1, 9.6 s | 9.0, 8.9 s |
+    | Its speed after the first token | 114, 115 tok/s | 158 to 171 tok/s | 173, 172 tok/s |
+    | Its tokens made alone in a slot | 1,217, 1,149 | 7 to 9 | - |
+    | Its moves back to the solo path (`back=`) | 2, 2 | 3, 3 (`back0=3`) | - |
+    | The first short call | 5.41, 5.34 s (waited 5.19, 5.12 s for slot 0) | 0.12 to 0.23 s | - |
+    | The four short calls together | 5.66, 5.71 s | 0.56 to 1.16 s | - |
+    | `phase 9:` lines | 8 | 0 | - |
+
+    - Each move back paused the long call about 0.08 s, also at 7.9 s with about 1,250 tokens written. In the hold
+      test, reading 1,276 tokens again paused it 0.35 s: these moves read nothing again. A short call's arrival, which
+      pushes the long call into slot 0 and reads beside it, paused it 0.12 to 0.33 s.
+    - With the switches off, the first short call waited for slot 0 and then took slot 1, and the session moved there,
+      so the next three did not wait: storyaiapp's sessions meet the wait again each time the long call takes slot 0.
+    - The long call's text differs between runs in both switched columns (greedy, but where it changes between the
+      solo path and a slot changes the arithmetic); alone, both runs gave the same text. Every long call ran to 1,500.
+    - Not measured: storyaiapp's own calls. After the test p28 serves again as before (`STRATA_Q4_HOLD=1`).
   - **The wrap-up re-reads the thinking (found on the way).** At a thinking budget the next pass's prompt is the prompt,
     the thinking and the wrap-up. strata-q4-lite continues from what a slot holds only when its tokens begin the new
     prompt. It has decoded past the cut by then (the stop arrives a few tokens late; a drafted window keeps several at
