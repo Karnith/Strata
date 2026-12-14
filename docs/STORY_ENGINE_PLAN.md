@@ -567,6 +567,26 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
     condition `_may_go_solo` reads (moves, tokens left, the switches, busy slots, waiting, admitting, releasing). One
     stopped for the move that still decodes 64 tokens later prints that, and one whose stop ends otherwise prints its
     BDONE. Nothing changes without the trace. `test_parallel_yield.py` checks both ways.
+  - **What the line found (2026-12-14: p28, 15,350 requests since 2026-12-11 20:38 UTC, about 10 playthroughs).** 151
+    lines, all with the same cause: `moves=2/2`, the request had used both moves back to the solo path. 150 of them
+    are in slot 0, and every one is a long call of a `<id>:side` session (out of 8,894 side calls). How it happens:
+    1. A long side call (500 to 2,000 tokens, effort none or low) runs on the solo path, in slot 0.
+    2. A short call of the same session arrives (a median of 11 tokens). It needs the control lines (`waiting`), so
+       the long call gives way and goes on in batch slot 0.
+    3. The session rule (`STRATA_SESSION_WAIT_S`, 5 s) makes the short call wait for its session's slot, slot 0,
+       although slots 1 and 2 are free (`admitting=1` in the lines; 141 of 142 times the same session). It waits
+       with the control lines given back, so phase 9 sees the long call alone and moves it back to the solo path.
+       The short call takes the control lines again to look for its slot, and the long call is pushed out again.
+    4. After two moves the long call stays in slot 0 to its end, alone at about half speed: requests of 300+ tokens
+       90% alone in a slot ran at a median of 111 tok/s (effort none) and 100 (low), against 208 and 163 on the solo
+       path. 56,786 tokens went that way, about 225 s more (estimate from those medians).
+    5. The short call takes a free slot after its 5 s anyway (`why=other` or `empty`; its prompt shared 9 to 52
+       tokens with the slot in most of them). 132 side calls waited 1 s or more, 525 s in all.
+    - The original finding (a request alone in slot 1 or 2 that had moved once or never) did not come back: no line
+      with fewer than 2 moves, and of the 147 requests 64+ tokens alone in a slot, all but one had moved twice.
+    - Not built. Two changes would answer it: a session request waits for its slot only when its prompt goes on from
+      what the slot holds (a short side call shares a few tokens with it); and a move from batch slot 0 is not
+      counted (the solo path is slot 0 too: the engine continues it without reading anything again).
   - **The wrap-up re-reads the thinking (found on the way).** At a thinking budget the next pass's prompt is the prompt,
     the thinking and the wrap-up. strata-q4-lite continues from what a slot holds only when its tokens begin the new
     prompt. It has decoded past the cut by then (the stop arrives a few tokens late; a drafted window keeps several at
