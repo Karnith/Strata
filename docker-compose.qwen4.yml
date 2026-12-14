@@ -102,6 +102,14 @@ services:
       # with the drafter once it is left alone (at most twice); the prefix cache resumes it there. Measured 2026-12-06 (docs/STORY_ENGINE_PLAN.md,
       # phase 9): such a request decoded at 163-171 tok/s instead of 100-108. On here (1) since 2026-12-09, served with it since 2026-12-06; 0 = off.
       STRATA_Q4_SOLO_AGAIN: "${STRATA_Q4_SOLO_AGAIN:-1}"
+      # The fork's phase 9b (docs/STORY_ENGINE_PLAN.md, phase 9, "What the line found"), two switches, 0 = as before:
+      # STRATA_SESSION_WAIT_CONTINUES=1: with the prefix cache on, a request waits for its session's busy slot only when its prompt continues
+      # that slot's prompt; any other takes a free slot at once (on p28 a session's short side calls waited up to 5 s, 525 s in all).
+      # STRATA_Q4_SOLO_AGAIN_SLOT0=1: with phase 9, a move from batch slot 0 back to the single-request way does not count toward the two
+      # (slot 0 is that way's own state: nothing is read again); on p28 151 requests used both and made 56,786 tokens at half speed.
+      # Off here until measured on the card. On: STRATA_SESSION_WAIT_CONTINUES=1 STRATA_Q4_SOLO_AGAIN_SLOT0=1 docker-compose ... up -d
+      STRATA_SESSION_WAIT_CONTINUES: "${STRATA_SESSION_WAIT_CONTINUES:-0}"
+      STRATA_Q4_SOLO_AGAIN_SLOT0: "${STRATA_Q4_SOLO_AGAIN_SLOT0:-0}"
       # The fork's drafting with logprobs (Q4-LPSPEC): 1 = a single request that asks for logprobs (strata_value_probs asks for them on every
       # token) drafts with the MTP drafter, each token's logprobs from the draft window it was checked in; 0 = it decodes one token at a time
       # (as before). Measured 2026-12-08 (docs/STORY_ENGINE_PLAN.md, value probabilities): 311 value-probability requests decoded at

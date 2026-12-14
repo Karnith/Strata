@@ -117,6 +117,14 @@ class TheLine(unittest.TestCase):
         self.assertIn(" slot=2 why=empty ", line)                     # the slot it was read in stays
         self.assertTrue(line.endswith(" back=1 drafts=-"))
 
+    def test_phase_9b_moves_from_slot_0_show_only_once_there_was_one(self):
+        with mock.patch.object(slot_trace, "ON", True):
+            c = threading.Event()
+            slot_trace.note(c, back=3)
+            slot_trace.note(c, back0=1)
+            line = slot_trace.line(c, PROMPT, {}, RECORD)
+        self.assertTrue(line.endswith(" back=3 back0=1 drafts=-"))
+
     def test_the_drafts_accepted_of_offered(self):
         with mock.patch.object(slot_trace, "ON", True):
             line = slot_trace.line(threading.Event(), PROMPT, {}, {**RECORD, "drafts_offered": 120, "drafts_accepted": 90})

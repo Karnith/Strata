@@ -57,11 +57,13 @@ if "--fake-stage-plan" in args:
           "36-47 (CUDA3), one hand-off per window", file=sys.stderr, flush=True)
 print("READY 4096 stop", flush=True)
 LONG = list(b"LONGREPLY")
+LONG4 = list(b"LONG4REPLY")   # (the fork, phase 9b) a reply four times as long
 def continued(ids):        # (the whole reply, how much of it the prompt already ends with: a request continued)
     ids = [int(x) for x in ids]
     long_one = any(ids[i:i + len(LONG)] == LONG for i in range(len(ids))) or \
         b"Cancellation benchmark:" in bytes(int(x) & 255 for x in ids)
-    R = list(b"ok, " + b"la " * 15 + b"done." if long_one else b"ok, done.") + [257]
+    long4 = any(ids[i:i + len(LONG4)] == LONG4 for i in range(len(ids)))
+    R = list(b"ok, " + b"la " * (60 if long4 else 15) + b"done." if long_one or long4 else b"ok, done.") + [257]
     return R, max(k for k in range(len(R)) if k == 0 or ids[-k:] == R[:k])
 def reply(ids):            # the rest of the reply after what the prompt already ends with
     R, k = continued(ids)

@@ -367,6 +367,74 @@ class ParallelServiceYield(tp.FakeEngineCase):
         self.assertEqual(kinds[-1], "GEN", kinds)
         self.assertEqual(said, [])
 
+    def send(self, text, max_tokens, session=None):
+        body = {"messages": [{"role": "user", "content": text}], "max_tokens": max_tokens, "reasoning_effort": "none"}
+        if session:
+            body["strata_session"] = session
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode())["choices"][0]["message"]["content"]
+
+    def pushed_three_times_on_qwen4(self, slot0, session=None):
+        """(The fork, phase 9b) a long reply pushed into slot 0 three times by short requests: phase 9 sends it back to
+        the solo path twice; with STRATA_Q4_SOLO_AGAIN_SLOT0 a move from slot 0 is not counted and it goes back a third time."""
+        from serve import slot_sessions
+        with mock.patch.object(slot_sessions, "SOLO_AGAIN", True), mock.patch.object(slot_sessions, "SOLO_ALONE", True), \
+                mock.patch.object(slot_sessions, "SOLO_AGAIN_SLOT0", slot0), mock.patch.object(slot_sessions, "WAIT_CONTINUES", True):
+            self.start(2, more=("--prefixcache",))
+            self.engine.q4s_engine = True
+            res = {}
+            long = threading.Thread(target=lambda: res.setdefault("long", self.send("LONG4REPLY please", 400, session)))
+            long.start()
+            for _ in range(3):
+                time.sleep(0.3)                                  # alone again: back on the solo path
+                self.assertEqual(self.send("short", 200, session), "ok, done.")
+            long.join(30)
+        self.assertEqual(res["long"], "ok, " + "la " * 60 + "done.")
+        self.assertFalse(any(self.engine.slot_busy))
+        lines = self.log.read_text().splitlines()
+        self.assertEqual({x.split()[1] for x in lines if x.startswith("BGEN ") and int(x.split()[2]) > 50}, {"0"}, lines)
+        return [x.split()[0] for x in lines]
+
+    def test_phase_9b_moves_from_slot_0_do_not_count(self):
+        kinds = self.pushed_three_times_on_qwen4(True)
+        self.assertEqual(kinds.count("GEN"), 4, kinds)       # the first leg and three moves back
+        self.assertEqual(kinds[-1], "GEN", kinds)
+
+    def test_phase_9b_without_its_switch_the_third_push_stays(self):
+        kinds = self.pushed_three_times_on_qwen4(False)
+        self.assertEqual(kinds.count("GEN"), 3, kinds)       # the first leg and two moves back (SOLO_AGAIN_MAX)
+        self.assertEqual(kinds[-1], "BGEN", kinds)
+
+    def test_phase_9b_with_sessions_too(self):
+        """The same with both in one session, as storyaiapp's side calls: the short ones take slot 1 at once."""
+        kinds = self.pushed_three_times_on_qwen4(True, session="p:side")
+        self.assertEqual(kinds.count("GEN"), 4, kinds)
+
+    def short_beside_its_sessions_long_one(self, continues):
+        """(Phase 9b) STRATA_SESSION_WAIT_CONTINUES on or off: how long a session's short request takes while the
+        session's long one holds its slot (STRATA_SESSION_WAIT_S 2 here)."""
+        from serve import slot_sessions
+        with mock.patch.object(slot_sessions, "SOLO_AGAIN", True), mock.patch.object(slot_sessions, "SOLO_ALONE", True), \
+                mock.patch.object(slot_sessions, "WAIT_CONTINUES", continues), mock.patch.object(slot_sessions, "WAIT_S", 2.0):
+            self.start(2, more=("--prefixcache",))
+            self.engine.q4s_engine = True
+            long = threading.Thread(target=self.send, args=("LONG4REPLY please", 400, "p:side"))
+            long.start()
+            time.sleep(0.2)
+            t0 = time.monotonic()
+            self.assertEqual(self.send("short", 200, "p:side"), "ok, done.")
+            took = time.monotonic() - t0
+            long.join(30)
+        return took
+
+    def test_phase_9b_a_session_request_that_does_not_continue_the_slot_does_not_wait(self):
+        self.assertLess(self.short_beside_its_sessions_long_one(True), 1.5)
+
+    def test_phase_9b_without_its_switch_it_waits_for_its_sessions_slot(self):
+        self.assertGreaterEqual(self.short_beside_its_sessions_long_one(False), 2.0)
+
     def test_next_turn_goes_back_to_its_slot(self):
         self.start(2)
         a = "conversation A, first turn"

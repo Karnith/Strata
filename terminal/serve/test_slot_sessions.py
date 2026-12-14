@@ -256,6 +256,53 @@ class Qwen4SoloPath(unittest.TestCase):
             self.assertFalse(e._may_go_solo(500, 0, None))             # without the switch: it stays, as before
 
 
+class Phase9b(unittest.TestCase):
+    """STRATA_SESSION_WAIT_CONTINUES: with the prefix cache on, a request waits for its session's busy slot only when its
+    prompt continues the prompt that slot reads.  STRATA_Q4_SOLO_AGAIN_SLOT0: a move from slot 0 is not counted."""
+
+    def busy(self, info):
+        e = engine(3, q4s=True)
+        e.info = info
+        e.slot_prompt = [[] for _ in range(3)]
+        b = take(e, [1, 2, 3, 4], "p:side")       # the session's long call, still running
+        e.slot_prompt[b] = [1, 2, 3, 4]
+        return e, b
+
+    def pick(self, e, prompt):
+        with e.slot_cv:
+            return e.pick_slot(prompt, session="p:side", session_until=time.monotonic() + 60)
+
+    def test_a_prompt_that_does_not_continue_it_takes_a_free_slot_at_once(self):
+        with mock.patch.object(slot_sessions, "WAIT_CONTINUES", True):
+            e, b = self.busy({"prefix_cache": "16384"})
+            for prompt in ([1, 2, 9], [7, 8], [1, 2, 3, 4]):      # a shared start, none, the same prompt again
+                with self.subTest(prompt=prompt):
+                    got = self.pick(e, prompt)
+                    self.assertIsNotNone(got)
+                    self.assertNotEqual(got, b)
+
+    def test_a_prompt_that_continues_it_still_waits(self):
+        with mock.patch.object(slot_sessions, "WAIT_CONTINUES", True):
+            e, b = self.busy({"prefix_cache": "16384"})
+            self.assertIsNone(self.pick(e, [1, 2, 3, 4, 5]))
+            with e.slot_cv:                       # its time is up: another slot, as before
+                self.assertNotEqual(e.pick_slot([1, 2, 3, 4, 5], session="p:side", session_until=time.monotonic() - 1), b)
+
+    def test_without_the_switch_or_the_cache_it_waits_as_before(self):
+        for on, info in ((False, {"prefix_cache": "16384"}), (True, {}), (True, {"prefix_cache": "0"})):
+            with self.subTest(on=on, info=info), mock.patch.object(slot_sessions, "WAIT_CONTINUES", on):
+                e, b = self.busy(info)
+                self.assertIsNone(self.pick(e, [1, 2, 9]))
+
+    def test_slot_0_moves_need_their_switch_and_phase_9(self):
+        for slot0, again, want in ((True, True, True), (False, True, False), (True, False, False)):
+            with self.subTest(slot0=slot0, again=again), mock.patch.object(slot_sessions, "SOLO_AGAIN_SLOT0", slot0), \
+                    mock.patch.object(slot_sessions, "SOLO_AGAIN", again), mock.patch.object(slot_sessions, "SOLO_ALONE", True):
+                e = engine(3, q4s=True)
+                e.info = {"prefix_cache": "16384"}
+                self.assertIs(slot_sessions.solo_again_slot0(e), want)
+
+
 class SeenInMetrics(unittest.TestCase):
     def test_each_slot_names_its_session_only_once_sessions_are_on(self):
         e = engine(2)

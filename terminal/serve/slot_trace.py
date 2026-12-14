@@ -28,7 +28,9 @@ The story-engine fork (docs/STORY_ENGINE_PLAN.md, phase 1a: "a trace line per re
                serve/constrained.py)
     back       the times it went from a batch slot back to the single request's path once left alone (an engine with a
                slot cache, or Qwen4 with STRATA_Q4_SOLO_AGAIN; serve/slot_sessions.py phase 9).  `slot` stays the
-               slot it was read in; its tokens after the move are the single path's
+               slot it was read in; its tokens after the move are the single path's.  back0 (phase 9b,
+               STRATA_Q4_SOLO_AGAIN_SLOT0): of those, the moves from batch slot 0, which the limit of two does not
+               count; shown only once there was one
     drafts     the MTP drafter's draft tokens "accepted/offered" over the request ("-": the engine reported none). On
                Qwen4 a fork-built strata-q4-lite reports them from the single request's path in a --parallel engine too
 
@@ -149,4 +151,6 @@ def line(cancel, ids, sampling, record: dict) -> str | None:
         ("fixed", t.get("fixed", "-")), ("back", t.get("back", 0)),
         ("drafts", drafts_of(record)),
     ]
+    if "back0" in t:            # (phase 9b) only once a move from slot 0 was not counted
+        fields.insert(len(fields) - 1, ("back0", t["back0"]))     # (after back, before drafts)
     return "[strata] trace: " + " ".join(f"{k}={num(v)}" for k, v in fields)

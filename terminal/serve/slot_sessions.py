@@ -36,6 +36,17 @@ has written so far again.  In storyaiapp's Q4J replay, story calls that started 
 tokens alone in a batch slot at about 70 to 100 tok/s; the kept notes' update took 14 to 21 s there and 7 to 9 s on the
 solo way.
 
+Phase 9b (two switches, off unless set; docs/STORY_ENGINE_PLAN.md, "What the line found"):
+    - STRATA_SESSION_WAIT_CONTINUES=1, with the engine's prefix cache on: a request waits for its session's busy slot
+      only when its prompt continues the prompt that slot reads (the slot's live state is then worth the wait).  Any
+      other prompt takes a free slot at once: the prefix cache brings back what it shares in any slot.  On p28 a
+      session's short side call waited up to 5 s for the slot of the session's long one, with two slots free, and
+      shared 9 to 52 tokens with it; 132 such waits came to 525 s.
+    - STRATA_Q4_SOLO_AGAIN_SLOT0=1, with phase 9: a move from batch slot 0 back to the solo way does not count toward
+      the two (at most SOLO_AGAIN_SLOT0_MAX of them).  The solo way is slot 0's conversation: strata-q4-lite goes on
+      from the slot's live state and reads nothing again.  On p28 all 151 phase 9 lines were requests that had used
+      both moves and then made 56,786 tokens alone in slot 0 at about half the solo way's speed.
+
 Not covered: Inkling-2-Mini's own solo route (_inkling_route) does not look at sessions yet.
 """
 from __future__ import annotations
@@ -48,6 +59,9 @@ WAIT_S = float(os.environ.get("STRATA_SESSION_WAIT_S", "5") or 0)
 IDLE_S = float(os.environ.get("STRATA_SESSION_IDLE_S", "900") or 900)
 SOLO_ALONE = os.environ.get("STRATA_Q4_SOLO_ALONE", "").strip() not in ("", "0")   # phase 8 (see above)
 SOLO_AGAIN = os.environ.get("STRATA_Q4_SOLO_AGAIN", "").strip() not in ("", "0")   # phase 9 (see above)
+WAIT_CONTINUES = os.environ.get("STRATA_SESSION_WAIT_CONTINUES", "").strip() not in ("", "0")   # phase 9b (see above)
+SOLO_AGAIN_SLOT0 = os.environ.get("STRATA_Q4_SOLO_AGAIN_SLOT0", "").strip() not in ("", "0")    # phase 9b (see above)
+SOLO_AGAIN_SLOT0_MAX = 16       # (phase 9b) moves from slot 0 a request makes beside the two that count
 FIELD = "strata_session"
 _NAME = re.compile(r"[!-~]{1,128}")      # visible ASCII, no spaces: it is written in the log and in /slots
 
@@ -88,15 +102,16 @@ class Sessions:
                 return b
         return None
 
-    def allowed(self, engine, free: list[int], session: str | None, until: float | None) -> list[int]:
-        """Of the free slots, the ones this request may take; [] = wait for the session's own slot (until `until`)."""
+    def allowed(self, engine, free: list[int], session: str | None, until: float | None, prompt=None) -> list[int]:
+        """Of the free slots, the ones this request may take; [] = wait for the session's own slot (until `until`).
+        (Phase 9b) `prompt`: with STRATA_SESSION_WAIT_CONTINUES, it waits only when it continues that slot's prompt."""
         now = time.time()
         if session is not None:
             mine = self.slot_of(engine, session, now)
             if mine is not None:
                 if mine in free:
                     return [mine]
-                if until is not None and time.monotonic() < until:
+                if until is not None and time.monotonic() < until and worth_waiting(engine, mine, prompt):
                     return []
         open_ = [b for b in free if self.live(engine, b, now) in (None, session)]
         if open_:
@@ -120,12 +135,31 @@ class Sessions:
 def solo_alone(engine) -> bool:
     """(Phase 8) STRATA_Q4_SOLO_ALONE is set and the engine's INFO says its prefix cache is on: a request that is alone
     takes the solo way whichever session slot 0 holds."""
-    if not SOLO_ALONE:
-        return False
+    return SOLO_ALONE and prefix_cache(engine)
+
+
+def prefix_cache(engine) -> bool:
+    """The engine's INFO says its prefix cache is on (strata-q4-lite: any slot resumes a prompt's start from it)."""
     try:
         return int(((getattr(engine, "info", None) or {}).get("prefix_cache")) or 0) > 0
     except (TypeError, ValueError):
         return False
+
+
+def worth_waiting(engine, b: int, prompt) -> bool:
+    """(Phase 9b) Whether a request of slot b's session waits for that busy slot: always, as before, unless
+    STRATA_SESSION_WAIT_CONTINUES is set and the engine's prefix cache is on; then only when the prompt continues the
+    prompt slot b reads (strata-q4-lite goes on from a slot's live state only for a prompt that starts with all of it)."""
+    if not (WAIT_CONTINUES and prefix_cache(engine)) or prompt is None:
+        return True
+    sps = getattr(engine, "slot_prompt", None) or []
+    sp = sps[b] if b < len(sps) else []
+    return bool(sp) and len(prompt) > len(sp) and list(prompt[:len(sp)]) == list(sp)
+
+
+def solo_again_slot0(engine) -> bool:
+    """(Phase 9b) STRATA_Q4_SOLO_AGAIN_SLOT0 with phase 9: a move from batch slot 0 back to the solo way is not counted."""
+    return SOLO_AGAIN_SLOT0 and solo_again(engine)
 
 
 def solo_again(engine) -> bool:

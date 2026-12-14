@@ -2429,6 +2429,7 @@ class StrataEngine:
         stop_sent = False
         admission_pending, admission_before = False, None   # the admission's DONE is partial until BADM 0 or BDONE
         yields, solo_again, refused = 0, 0, 0
+        solo_free = 0       # (the fork, phase 9b) of solo_again, the moves from batch slot 0 that SOLO_AGAIN_MAX does not count
         solo_leg = None     # Inkling: (the solo leg's prompt, where its tokens begin in `out`, the engine process): slot 0 holds it when this ends
         admit_wait, admit_since, admit_said = False, 0.0, False   # #1603: waiting for a slot, since when, said
         try:
@@ -2754,14 +2755,14 @@ class StrataEngine:
                                 stop_sent = True
                             continue
                         yield t
-                        if not going_solo and not stop_sent and self._may_go_solo(int(max_new) - len(out), solo_again,
+                        if not going_solo and not stop_sent and self._may_go_solo(int(max_new) - len(out), solo_again - solo_free,
                                                                                   embeddings):
                             self._send_for(born, f"BSTOP {slot}")   # alone now: on with the drafts (below)
                             going_solo, solo_asked_at = True, len(out)
                         elif slot_trace.ON and not going_solo and alone_run == self.SOLO_STUCK_NOTE:
                             # (the fork) phase 9's open finding: a request alone this long in a slot should have moved: say why not
                             print(f"[strata] phase 9: slot {slot} made {alone_run} tokens alone and stays (stop_sent={stop_sent} "
-                                  f"{self._solo_again_state(int(max_new) - len(out), solo_again, embeddings)})", flush=True)
+                                  f"{self._solo_again_state(int(max_new) - len(out), solo_again - solo_free, embeddings)})", flush=True)
                         elif slot_trace.ON and going_solo and len(out) - solo_asked_at == self.SOLO_STUCK_NOTE:
                             print(f"[strata] phase 9: slot {slot} was stopped for the solo path {self.SOLO_STUCK_NOTE} tokens ago "
                                   "and still decodes", flush=True)
@@ -2785,6 +2786,10 @@ class StrataEngine:
                             # the solo path continues it: the engine copies the slot's sessions back (all but the
                             # last token are in them) and decodes with MTP drafts again
                             carry_leg(carry, self.last)         # #1869: the solo path's DONE replaces these figures
+                            # (the fork, phase 9b) STRATA_Q4_SOLO_AGAIN_SLOT0: the solo path is slot 0's conversation, so a move
+                            # from slot 0 reads nothing again: it does not count toward SOLO_AGAIN_MAX
+                            free_move = (slot == 0 and solo_free < slot_sessions.SOLO_AGAIN_SLOT0_MAX
+                                         and slot_sessions.solo_again_slot0(self))
                             self.slot_live[slot] = None
                             self.slot_used[slot] = time.time()
                             with self.slot_cv:
@@ -2797,6 +2802,9 @@ class StrataEngine:
                             prompt, left = list(ids) + out, int(max_new) - len(out)
                             solo_again += 1
                             slot_trace.note(cancel, back=solo_again)    # (the fork) STRATA_SLOT_TRACE
+                            if free_move:
+                                solo_free += 1
+                                slot_trace.note(cancel, back0=solo_free)
                             btrace("back to the solo path")
                             break
                         return
@@ -2986,7 +2994,7 @@ class StrataEngine:
         if not free:
             return None
         if slot_sessions.on(self):
-            free = self.slot_sessions.allowed(self, free, session, session_until)
+            free = self.slot_sessions.allowed(self, free, session, session_until, prompt)
             if not free:
                 return None
         gs = getattr(self, "slot_gs", 0)
