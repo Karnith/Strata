@@ -4057,6 +4057,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_BT_LOGPROBS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 19479,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "a560bed297",
+   "first_date": "2026-12-19",
+   "since": null,
+   "last_commit": "a560bed297",
+   "last_date": "2026-12-19",
+   "status": "opt-in",
+   "owner": "story-engine fork",
+   "note": "(the fork) 1: a batch slot whose request asked for logprobs writes each later token's LP line on its BT line (\"BT <slot> <id> LP ...\"), from that token's own window row; only the serial batch loop (one card or --batch-groups 1, no slot reads), and INFO then says bt_logprobs=1, so the fork's server takes logprobs, top_logprobs and strata_value_probs past max_tokens 1 with --parallel. Unset or 0: as published. docs/STORY_ENGINE_PLAN.md, \"Qwen4 on the main engine\".",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_BW_Q4",
    "backends": [
     "cuda-hip"
@@ -4457,6 +4490,39 @@
    "status": "default",
    "owner": "program",
    "note": "default 0.25 on low-VRAM cards (engine/include/strata/core/low_vram_rules.hpp:105, engine/src/program/generate.cpp:14825); 0 disables cache pinning",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_CACHE_ROOT_PAST_LEAD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 27893,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "64",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "a560bed297",
+   "first_date": "2026-12-19",
+   "since": null,
+   "last_commit": "a560bed297",
+   "last_date": "2026-12-19",
+   "status": "opt-in",
+   "owner": "story-engine fork",
+   "note": "(the fork) 1: turn boundaries in a short lead (64 tokens; a value above 1 sets the length) are passed over when the conversation cache looks for its root, so Qwen4, whose template writes the reasoning effort as its own first system turn, keeps a root at the end of the system prompt. Unset or 0: as published (no root for Qwen4). docs/STORY_ENGINE_PLAN.md, \"Qwen4 on the main engine\".",
    "retire_after": "",
    "retired_in": ""
   },
