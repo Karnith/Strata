@@ -12,3 +12,6 @@
 !terminal/serve/keep_tools.py
 !terminal/serve/thinking_report.py
 !terminal/serve/server_parts/openai_api.py
+!build-q4main-fork/strata
+!build-q4main-fork/BUILD-q4main.json
+!docker/local/install_q4main_local.py

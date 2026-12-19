@@ -7,8 +7,10 @@
 #   docker-compose -f docker-compose.qwen4main.yml build
 #
 # 0.2.34 retired strata-q4-lite: every Qwen4-35B-A3B tier runs on the main `strata` engine (the dense half converted
-# once at install, the routed experts read in place from the .strata file). So this image adds no engine: the fork's
-# q4-lite engine and its switches (STRATA_Q4_*) are not here. docker/local/Containerfile.qwen4 stays the p29 recipe.
+# once at install, the routed experts read in place from the .strata file). The fork's q4-lite engine and its switches
+# (STRATA_Q4_*) are not here; docker/local/Containerfile.qwen4 stays the p29 recipe. The image carries the fork's build of
+# the main engine for Qwen4 instead (docker/local/build-q4main.sh, below), with two opt-in switches: STRATA_BT_LOGPROBS
+# and STRATA_CACHE_ROOT_PAST_LEAD (engine/src/program/generate.cpp). With both off it runs as the published engine.
 #
 # The copied files replace the image's own. They must come from the same Strata version as BASE: every other file of
 # terminal/serve is the image's. BASE is the published ghcr.io/niko1221/strata:0.2.35-cuda13 (built 2026-12-19 14:25 UTC),
@@ -48,3 +50,13 @@ RUN cd /opt/strata/terminal/serve \
  && sed -i 's/\r$//' $F && chmod 644 $F \
  && cd /opt/strata/terminal \
  && python/bin/python3 -c "import serve.slot_sessions, serve.q4_logprobs, serve.slot_priority, serve.slot_trace, serve.error_text, serve.value_probs, serve.constrained, serve.structured, serve.keep_tools, serve.thinking_report, serve.server; print('fork server ok')"
+
+# The fork's main engine for Qwen4: docker/local/build-q4main.sh builds `strata` at the q4_lite geometry into
+# build-q4main-fork/ first. It is installed as a local q4_lite package beside the published one and chosen by the shape's
+# pin (docker/local/install_q4main_local.py); the published package stays in the image.
+COPY build-q4main-fork/strata build-q4main-fork/BUILD-q4main.json docker/local/install_q4main_local.py /tmp/q4main/
+RUN cd /tmp/q4main \
+ && sed -i 's/\r$//' install_q4main_local.py \
+ && PYTHONPATH=/opt/strata/terminal /opt/strata/terminal/python/bin/python3 install_q4main_local.py \
+      /tmp/q4main/strata /tmp/q4main/BUILD-q4main.json /opt/strata/components \
+ && rm -rf /tmp/q4main

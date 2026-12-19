@@ -19,18 +19,21 @@
 #   - its own image tag, localhost/strata-qwen4-main;
 #   - its own container name and port (8091; strata_qwen4 is 8090, strata_latest 8089).
 #
-# Image: Strata's published 0.2.35 CUDA 13 image (by digest) with jsonschema and the fork's server files on top
-# (docker/local/Containerfile.qwen4main). No engine of the fork: 0.2.35 has no strata-q4-lite, so none of p29's
-# STRATA_Q4_* switches exist here. What they did is upstream's own on the main engine or measured anew:
+# Image: Strata's published 0.2.35 CUDA 13 image (by digest) with jsonschema, the fork's server files and the fork's build
+# of the main engine for Qwen4 on top (docker/local/Containerfile.qwen4main; build the engine first with
+# docker/local/build-q4main.sh). 0.2.35 has no strata-q4-lite, so none of p29's STRATA_Q4_* switches exist here. What they
+# did is upstream's own on the main engine, measured anew, or one of the fork's two engine switches below:
 #   - the thinking-budget hold: the main engine says "hold holdb" itself;
-#   - logprobs (pin=, ckpt=0, logprobs=, allowed=): the main engine's own keys;
-#   - the prefix cache: the main engine's conversation cache (--conversation-cache-mib, STRATA_SET below);
-#   - batch drafting: STRATA_BATCH_MTP below (the engine's --batch-mtp), off as upstream ships it;
+#   - logprobs (pin=, ckpt=0, logprobs=, allowed=): the main engine's own keys; past the first token of a batch slot
+#     only with STRATA_BT_LOGPROBS below;
+#   - the prefix cache: the main engine's conversation cache (--conversation-cache-mib, STRATA_SET below), with its root
+#     past Qwen4's effort turn (STRATA_CACHE_ROOT_PAST_LEAD below);
+#   - batch drafting: STRATA_BATCH_MTP below (the engine's --batch-mtp);
 #   - decode steps: the engine's --prefill-yield-tokens (STRATA_SET below), off as upstream ships it.
 name: strata-qwen4-main
 services:
   strata_qwen4_main:
-    image: localhost/strata-qwen4-main:0.2.35-fork
+    image: localhost/strata-qwen4-main:0.2.35-fork-e1
     build:
       context: .
       dockerfile: docker/local/Containerfile.qwen4main
@@ -73,17 +76,24 @@ services:
       # Engine settings for a test, space separated KEY=VALUE (strata launch --set), e.g.
       #   STRATA_SET="prefill-yield-tokens=512 conversation-cache-mib=16384" docker-compose -f docker-compose.qwen4main.yml up -d
       STRATA_SET: "${STRATA_SET:-}"
-      # Batch drafting (the engine's --batch-mtp): 1 = each batch window checks one MTP proposal per slot. Upstream: opt-in, "did
-      # not help when every expert is in VRAM" (docs/QWEN4_35B.md section 6, RTX 4090). 0 here until measured for storyaiapp.
-      STRATA_BATCH_MTP: "${STRATA_BATCH_MTP:-0}"
+      # Batch drafting (the engine's --batch-mtp): 1 = each batch window checks MTP proposals per slot. Upstream: opt-in, "did
+      # not help when every expert is in VRAM" (docs/QWEN4_35B.md section 6, RTX 4090). Here on the RTX 4090 (2026-12-19, 500
+      # tokens each): alone 189 vs 170 tok/s, two at once 238 vs 160, three 266 vs 215. 0 = off.
+      STRATA_BATCH_MTP: "${STRATA_BATCH_MTP:-1}"
+      # The fork's logprobs on a batch slot's later tokens (engine 0.1.85-local, opt-in): 1 = the server takes logprobs,
+      # top_logprobs and strata_value_probs past max_tokens 1 with --parallel. 0 = upstream's rule (max_tokens 1 only).
+      STRATA_BT_LOGPROBS: "${STRATA_BT_LOGPROBS:-1}"
+      # The fork's conversation-cache root past a short lead turn (engine 0.1.85-local, opt-in): Qwen4's template writes the
+      # effort as its own first turn, so without this a new chat never keeps a root at the end of its system prompt. 0 = off.
+      STRATA_CACHE_ROOT_PAST_LEAD: "${STRATA_CACHE_ROOT_PAST_LEAD:-1}"
       # The fork's phase 9b session wait: 1 = a request waits for its session's busy slot only when its prompt continues that
-      # slot's prompt. It is gated on INFO prefix_cache, which the main engine does not say, so it changes nothing here yet.
-      STRATA_SESSION_WAIT_CONTINUES: "${STRATA_SESSION_WAIT_CONTINUES:-0}"
+      # slot's prompt; any other prompt takes a free slot at once, and the conversation cache brings back its start.
+      STRATA_SESSION_WAIT_CONTINUES: "${STRATA_SESSION_WAIT_CONTINUES:-1}"
       # The fork's trace line (phase 1a): one line per finished request about its slot (counts, times and hashes, no text) in
       # /data/state/strata/runtime/launch-docker.server.log. On for the measurements; 0 = off.
       STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-1}"
-      # No engine update at the start: the image's 0.1.84 runs, so a measurement names the engine it ran on. A feed folder that
-      # does not exist reads as offline. Empty this to let the start fetch newer engines.
+      # No engine update at the start: the image's engine runs (the fork's 0.1.85-local, pinned), so a measurement names the
+      # engine it ran on. A feed folder that does not exist reads as offline. Empty this to let the start fetch newer engines.
       STRATA_UPDATE_FEED: "${STRATA_UPDATE_FEED-/strata-no-feed}"
       API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
       NVIDIA_VISIBLE_DEVICES: 0
