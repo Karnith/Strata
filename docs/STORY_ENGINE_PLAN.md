@@ -1286,6 +1286,16 @@ upstream's own way where it is as good, and to port or add only where it is not.
   - `strata_value_probs` beside a busy slot: two structured answers took 0.7 and 0.8 s, with three value entries each.
   - With the root, the 2nd question reuses 27,164 tokens. Without it, the cache kept only its every-16,384-token
     checkpoint, and 10,802 tokens were read again.
+- **The whole check (2026-12-19, at 0a90d2eac, the same containers as on 2026-12-11).**
+  - py-tests: 1 failed of 6,981 (`kv_streaming_wanted`, as on upstream main).
+  - py-serve: 1 failed of 3,186. Upstream's test pins `pick_slot`'s parameters, and the fork's sessions add two; the
+    test now expects them (d5baac4bd).
+  - py-tools: 3 failed of 2,909. Two fail the same way on upstream main (SYCL's `/work` mount, the bench's
+    redaction). The third wanted the two new switches in the settings register, committed after (ef3e76ef2).
+  - Passed: host typecheck, tests (2,784) and build; cmake-cpu (540 targets, 230 tests, none failed); snapshot;
+    docs; app-gate.
+  - cuda-compile (the Flash-Next `strata`, sm_89 only) passed in 237 s. hip-compile and cmake-metal did not run (no
+    ROCm, no Mac). py-optional did not run (torch).
 - **Not done yet.** storyaiapp's own run on the fork image; decode steps; the conversation cache's size (12,800 MiB as
   shipped against p29's 16 GiB); keeping the PLE file in RAM (`--ple-io`). Requests at different effort levels still
   share no prefix: the effort comes first in Qwen4's template, as it did on p29.
