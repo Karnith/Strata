@@ -313,6 +313,74 @@ class ParallelServiceYield(tp.FakeEngineCase):
         with self.svc.status_lock:
             self.assertEqual(len(self.svc.history), 2)
 
+    def phase_9_lines(self, slot_cache):
+        """(The fork) STRATA_SLOT_TRACE on, the note after 3 tokens alone: the server's "phase 9:" lines for a long reply
+        left alone in its slot, on an engine with a slot cache (it moves back to the solo path) or without one (it stays)."""
+        import contextlib
+        import io
+        from serve import server, slot_trace
+        out = io.StringIO()
+        with mock.patch.object(slot_trace, "ON", True), mock.patch.object(server.StrataEngine, "SOLO_STUCK_NOTE", 3), \
+                contextlib.redirect_stdout(out):
+            self.start(2, more=("--slotcache",) if slot_cache else ())
+            res = {}
+            long = threading.Thread(target=lambda: res.setdefault("long", self.chat("LONGREPLY please", max_tokens=200)))
+            long.start()
+            time.sleep(0.05)
+            short = self.chat("short", max_tokens=200)
+            long.join(30)
+        self.assertEqual(short["choices"][0]["message"]["content"], "ok, done.")
+        self.assertEqual(res["long"]["choices"][0]["message"]["content"], "ok, " + "la " * 15 + "done.")
+        self.assertFalse(any(self.engine.slot_busy))
+        kinds = [x.split()[0] for x in self.log.read_text().splitlines()]
+        return kinds, [x for x in out.getvalue().splitlines() if x.startswith("[strata] phase 9:")]
+
+    def test_a_request_that_stays_alone_says_why(self):
+        """Phase 9's line (docs/STORY_ENGINE_PLAN.md): a request alone in its slot SOLO_STUCK_NOTE tokens in a row without
+        a move prints every condition the move reads, once."""
+        kinds, said = self.phase_9_lines(False)
+        self.assertEqual(kinds[-1], "BGEN", kinds)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("made 3 tokens alone and stays", said[0])
+        self.assertIn("slot_cache=False", said[0])           # no slot cache: that is the reason
+        self.assertIn("moves=0/2", said[0])
+        self.assertIn("busy=[", said[0])
+
+    def test_a_request_that_moves_says_nothing(self):
+        kinds, said = self.phase_9_lines(True)
+        self.assertEqual(kinds[-1], "GEN", kinds)
+        self.assertEqual(said, [])
+
+    def send(self, text, max_tokens, session=None):
+        body = {"messages": [{"role": "user", "content": text}], "max_tokens": max_tokens, "reasoning_effort": "none"}
+        if session:
+            body["strata_session"] = session
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode())["choices"][0]["message"]["content"]
+
+    def short_beside_its_sessions_long_one(self, continues):
+        """(Phase 9b) STRATA_SESSION_WAIT_CONTINUES on or off: how long a session's short request takes while the
+        session's long one holds its slot (STRATA_SESSION_WAIT_S 2 here)."""
+        from serve import slot_sessions
+        with mock.patch.object(slot_sessions, "WAIT_CONTINUES", continues), mock.patch.object(slot_sessions, "WAIT_S", 2.0):
+            self.start(2, more=("--prefixcache",))
+            long = threading.Thread(target=self.send, args=("LONG4REPLY please", 400, "p:side"))
+            long.start()
+            time.sleep(0.2)
+            t0 = time.monotonic()
+            self.assertEqual(self.send("short", 200, "p:side"), "ok, done.")
+            took = time.monotonic() - t0
+            long.join(30)
+        return took
+
+    def test_phase_9b_a_session_request_that_does_not_continue_the_slot_does_not_wait(self):
+        self.assertLess(self.short_beside_its_sessions_long_one(True), 1.5)
+
+    def test_phase_9b_without_its_switch_it_waits_for_its_sessions_slot(self):
+        self.assertGreaterEqual(self.short_beside_its_sessions_long_one(False), 2.0)
+
     def test_next_turn_goes_back_to_its_slot(self):
         self.start(2)
         a = "conversation A, first turn"
