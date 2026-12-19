@@ -1224,6 +1224,72 @@ From phase 7's measurements and Q6O's trace (counts only); nothing was built.
   decision prompt tokens per call 1,651 to 1,359 (-18%), over the run 663,569 to 451,364 (402 and 332 calls, which
   differ by the replies). The checks' time per turn fell from 26.7 s to 19.4 s, with about the same findings.
 
+### Qwen4 on the main engine (0.2.35, branch `local-qwen4-main`, 2026-12-19)
+
+Strata 0.2.34 removed strata-q4-lite. Every Qwen4-35B-A3B tier now runs on the main `strata` engine: the dense half is
+converted once at install, and the routed experts are read in place from the `.strata` file. The fork's q4-lite engine,
+and every switch it had (`STRATA_Q4_*`), is gone with it. Branch `local-qwen4-main` starts at v0.2.35 (1503ce9f3). It
+carries the fork's server features, and two engine switches where the numbers called for them. The rule was to use
+upstream's own way where it is as good, and to port or add only where it is not.
+
+- **The test setup.** Container `strata_qwen4_main` (compose project `strata-qwen4-main`, port 8091, data volume
+  `strata-qwen4-main-data`). The image `localhost/strata-qwen4-main:0.2.35-fork-e1` is the published
+  `0.2.35-cuda13` image (by digest), plus jsonschema, the fork's server files, and the fork's build of the main engine
+  for Qwen4: 0.1.85, sm_89, installed as a local package beside the published 0.1.84 and pinned. The model is read
+  from the `llm-models` volume, mounted read-only; the data volume holds links to it, never a copy. p29 stays as it
+  was, and is the way back.
+- **Memory.** The main engine at start: 9,698 of 10,240 experts on the card (17.44 GiB), 2,270 more in page-locked RAM
+  (3.18 GiB), about 9.8 GB resident in all. p29 used about 40 GB, because q4-lite held the 21.8 GB PLE file in RAM
+  and its prefix cache took 16 GiB.
+- **What came over, and how** (one feature at a time):
+  - The prefix cache: the main engine's conversation cache. Every slot reads from it, since a batch admission reads
+    its prompt there and then copies the state into its slot. One gap: Qwen4's template writes the reasoning effort as
+    its own first system turn, about ten tokens in. The engine looks for the end of the system prompt at the first
+    turn boundary, and so never kept a root there for Qwen4. The fork's `STRATA_CACHE_ROOT_PAST_LEAD=1` skips such a
+    short lead turn.
+  - Batch drafting: upstream's `--batch-mtp` (`STRATA_BATCH_MTP=1`). Upstream ships it off: "did not help when every
+    expert is in VRAM". On this card it helps (table below).
+  - Logprobs past the first token of a batch slot: the fork's `STRATA_BT_LOGPROBS=1`. A slot's later tokens carry
+    their logprobs on their `BT` lines, from each token's own window row, drafts included. INFO says
+    `bt_logprobs=1`, and the server then takes `logprobs`, `top_logprobs` and `strata_value_probs` with
+    `--parallel`. Without it, upstream refuses them past `max_tokens` 1.
+  - The thinking budget's hold: upstream's own (READY says `hold holdb`).
+  - Phases 8 and 9 (a lone request back to the drafter): not carried over. They were built because q4-lite ran a lone
+    request in slot 0 with no slot cache. The main engine keeps a slot cache, has its own move back (`back=` in the
+    trace, at most twice a request), and with batch drafting a slot drafts too.
+  - Phase 9b's session wait: carried over. `STRATA_SESSION_WAIT_CONTINUES` now counts the conversation cache
+    (INFO `conversation_cache_mib`) as well as q4-lite's prefix cache.
+  - Decode steps beside a background read (phase 7): upstream's `--prefill-yield-tokens`, off as shipped. Not
+    measured yet.
+  - Dropped with q4-lite: `slot_ckpt.py`, `q4_metrics.py`, the solo moves from slot 0, and phase 7's background key.
+- **Measured on the RTX 4090** (Qwen4-35B-A3B Balanced, `--parallel 3`, 2026-12-19; neutral prompts, temperature 0
+  unless said, 500 tokens each; one run each). "Main" is the published 0.1.84 engine; "fork" is 0.1.85-local with
+  both switches, batch drafting and the 9b wait on.
+
+  | | p29 (q4-lite, served) | main, batch drafting off | main, on | fork |
+  |---|---|---|---|---|
+  | alone, tok/s | 164 | 170 | 189 | 190 |
+  | two at once, in all | 150 | 160 | 238 | 222 |
+  | three at once, in all | 178 | 215 | 266 | 279 |
+  | three at once, temperature 0.7 | 172–174 | 196 | 270 | 263 |
+  | logprobs alone / two at once | 141 / 132 | refused | refused | 158 / 185 |
+  | 27,185-token system prompt, 2nd question: first token | 0.09 s | 1.80 s | – | 0.15 s |
+  | … three questions at once: first tokens | 0.10–0.52 s | 1.7 / 3.7 / 5.6 s | – | 0.15 / 0.50 / 0.81 s |
+  | a session's long call (1,500 tokens) | 9.6–10.5 s | 12.2–14.6 s | 9.1 s | 8.6–9.4 s |
+  | … its four short calls, in all | 1.1 s | first alone 5.4 s | first alone 5.4 s | 0.82–0.87 s |
+
+  - The logprobs are right. At temperature 0, 1,433 tokens over three requests were each their own row's top pick,
+    with a logprob equal to the top entry; a wrong row would break that at once. The entries spell the reply exactly.
+    One entry is missing per reply: an invisible end token, as on p29 (491 entries for 492 tokens).
+  - The default path is unchanged: temperature-0 texts alone and three at once are byte for byte the published
+    engine's. Two at once differs between two runs even without logprobs: that is the batch's own variation.
+  - `strata_value_probs` beside a busy slot: two structured answers took 0.7 and 0.8 s, with three value entries each.
+  - With the root, the 2nd question reuses 27,164 tokens. Without it, the cache kept only its every-16,384-token
+    checkpoint, and 10,802 tokens were read again.
+- **Not done yet.** storyaiapp's own run on the fork image; decode steps; the conversation cache's size (12,800 MiB as
+  shipped against p29's 16 GiB); keeping the PLE file in RAM (`--ple-io`). Requests at different effort levels still
+  share no prefix: the effort comes first in Qwen4's template, as it did on p29.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.
