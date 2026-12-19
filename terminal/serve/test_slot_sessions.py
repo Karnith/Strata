@@ -197,8 +197,17 @@ class Phase9b(unittest.TestCase):
             with e.slot_cv:                       # its time is up: another slot, as before
                 self.assertNotEqual(e.pick_slot([1, 2, 3, 4, 5], session="p:side", session_until=time.monotonic() - 1), b)
 
+    def test_the_main_engines_conversation_cache_counts_too(self):
+        with mock.patch.object(slot_sessions, "WAIT_CONTINUES", True):
+            e, b = self.busy({"conversation_cache_mib": "12800"})
+            got = self.pick(e, [1, 2, 9])
+            self.assertIsNotNone(got)
+            self.assertNotEqual(got, b)
+            self.assertIsNone(self.pick(e, [1, 2, 3, 4, 5]))
+
     def test_without_the_switch_or_the_cache_it_waits_as_before(self):
-        for on, info in ((False, {"prefix_cache": "16384"}), (True, {}), (True, {"prefix_cache": "0"})):
+        for on, info in ((False, {"prefix_cache": "16384"}), (False, {"conversation_cache_mib": "12800"}), (True, {}),
+                         (True, {"prefix_cache": "0"}), (True, {"conversation_cache_mib": "0"})):
             with self.subTest(on=on, info=info), mock.patch.object(slot_sessions, "WAIT_CONTINUES", on):
                 e, b = self.busy(info)
                 self.assertIsNone(self.pick(e, [1, 2, 9]))

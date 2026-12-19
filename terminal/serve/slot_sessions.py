@@ -16,12 +16,14 @@ hint, never state: the answer is the same in any slot; only the cache is kept or
     - A session is live while its slot is busy or was used within IDLE_S seconds (STRATA_SESSION_IDLE_S, default 900).
     - Until a request names a session, nothing here runs: the slot choice is the server's own, unchanged.
 
-Phase 9b's session wait (STRATA_SESSION_WAIT_CONTINUES=1, off unless set; docs/STORY_ENGINE_PLAN.md): with the engine's
-prefix cache on (INFO prefix_cache), a request waits for its session's busy slot only when its prompt continues the
-prompt that slot reads (the slot's live state is then worth the wait).  Any other prompt takes a free slot at once: the
-prefix cache brings back what it shares in any slot.  On p28 (strata-q4-lite) a session's short side call waited up to
-5 s for the slot of the session's long one, with two slots free, and shared 9 to 52 tokens with it; 132 such waits came
-to 525 s.  The main engine says no prefix_cache in its INFO line, so on it the request waits as before.
+Phase 9b's session wait (STRATA_SESSION_WAIT_CONTINUES=1, off unless set; docs/STORY_ENGINE_PLAN.md): with a cache
+that every slot reads from on, a request waits for its session's busy slot only when its prompt continues the prompt
+that slot reads (the slot's live state is then worth the wait).  Any other prompt takes a free slot at once: the cache
+brings back what it shares in any slot.  That cache is strata-q4-lite's prefix cache (INFO prefix_cache) or the main
+engine's conversation cache (INFO conversation_cache_mib): a batch admission reads its prompt through it and then
+copies the state into its slot.  On p28 (strata-q4-lite) a session's short side call waited up to 5 s for the slot of
+the session's long one, with two slots free, and shared 9 to 52 tokens with it; 132 such waits came to 525 s.  On
+0.2.35's main engine (Qwen4, 2026-12-19) the first short call of such a session waited 5.2 s the same way.
 
 (Phases 8, 9 and 9b's free moves from slot 0 were for strata-q4-lite, whose single request ran in slot 0 and which kept
 no slot cache.  0.2.35 runs Qwen4 on the main engine, which has a slot cache and its own move back to the solo way, so
@@ -109,17 +111,22 @@ class Sessions:
 
 
 def prefix_cache(engine) -> bool:
-    """The engine's INFO says its prefix cache is on (strata-q4-lite: any slot resumes a prompt's start from it)."""
-    try:
-        return int(((getattr(engine, "info", None) or {}).get("prefix_cache")) or 0) > 0
-    except (TypeError, ValueError):
-        return False
+    """The engine's INFO says a cache that every slot reads from is on: strata-q4-lite's prefix cache (prefix_cache) or
+    the main engine's conversation cache (conversation_cache_mib), from which a prompt's start comes back in any slot."""
+    info = getattr(engine, "info", None) or {}
+    for key in ("prefix_cache", "conversation_cache_mib"):
+        try:
+            if int(info.get(key) or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
 
 
 def worth_waiting(engine, b: int, prompt) -> bool:
     """(Phase 9b) Whether a request of slot b's session waits for that busy slot: always, as before, unless
-    STRATA_SESSION_WAIT_CONTINUES is set and the engine's prefix cache is on; then only when the prompt continues the
-    prompt slot b reads (strata-q4-lite goes on from a slot's live state only for a prompt that starts with all of it)."""
+    STRATA_SESSION_WAIT_CONTINUES is set and the engine's shared cache is on (prefix_cache above); then only when the
+    prompt continues the prompt slot b reads (a slot's live state helps only a prompt that starts with all of it)."""
     if not (WAIT_CONTINUES and prefix_cache(engine)) or prompt is None:
         return True
     sps = getattr(engine, "slot_prompt", None) or []
