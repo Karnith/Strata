@@ -625,6 +625,38 @@ more) in a batch slot made 9,722 tokens alone in Q4J and 7,425 in Q4K.
     STRATA_SESSION_WAIT_CONTINUES=1 STRATA_Q4_SOLO_AGAIN_SLOT0=1` from the shell; the compose defaults stay 0, so a plain
     `up -d` turns all three off). The way back: p28 (7430e7badf25) with `STRATA_Q4_HOLD=1`. After storyaiapp's next run:
     the side calls' `wait_slot`, the long calls' speed and `back0=`, and the `phase 9:` lines.
+  - **What storyaiapp's runs showed (2026-12-14 10:18 PST to 2026-12-19 12:47 PST).** p29 with both switches and the
+    hold, 20,950 requests, about 10 playthroughs. The restarts of 2026-12-15 17:17 and 2026-12-17 11:42 PST were clean
+    stops and starts with the same settings (every start says "hold on" and "prefix cache on"; `back0=` in each period).
+
+    | | p28 (2026-12-11 to 12-13, 15,350 requests) | p29 |
+    |---|---|---|
+    | Requests that waited 1 s or more for a slot | 132 (525 s) | 0 |
+    | `phase 9:` lines | 151 | 3 |
+    | Tokens made alone in a batch slot | 64,632 (1.5% of 4.37 M) | 3,700 (0.03% of 11.9 M) |
+    | Effort none, 300+ tokens, solo path only: median | 208 tok/s (563 requests) | 221 tok/s (1,651) |
+    | Effort low, 300+ tokens, solo path only: median | 163 tok/s (1,161) | 168 tok/s (2,332) |
+    | Side calls, effort none, 300+ tokens: median | 205 tok/s | 210 tok/s |
+
+    - The 3 lines are in slots 1 and 2, with both counted moves used (moves from those slots count, as designed); 1,165
+      tokens alone. Moves from slot 0 (`back0=`): 204 requests, at most 8 on one; the cap of 16 was never reached.
+    - The hold: 897 wrap-ups (560 at 4,096, 224 at 2,048, 64 at 1,024, 48 at 256, 1 at 560). The engine resumed from a
+      cache entry while sharing 900+ tokens more with the slot (a wrap-up reading its thinking again) 24 times, 37,039
+      tokens. With the hold off (2026-12-10 02:28 to 12-11 19:51 UTC) it did so 47 times for 50 wrap-ups, a median of
+      2,558 tokens, 144,543 in all. So 97% or more of the wrap-ups of 1,024+ continued the slot. At the hold-off rate
+      (2,891 tokens a wrap-up) and about 3,000 tokens a second, about 14 minutes of reading saved (an estimate). On p28,
+      with the hold on, 125 such resumes for 315 wrap-ups of 992+: likely the session wait taking slot 0 from the
+      wrap-up pass (not checked).
+    - storyaiapp's traffic changed: 40% of requests name no session (16% before); two names without a playthrough id
+      appeared, `side` (4,084) and `narrator` (3,215); `<id>:side` 3,875 (8,894 before). 1,429 long effort-none calls,
+      most of them with no session, ran 90%+ beside others at a median of 56 tok/s (1,115 between 50 and 59): three at
+      once without drafting (`BATCH_MTP_MAX=2`), about 165 tok/s in all against about 220 for one on the solo path.
+      Three calls of their median 784 tokens: about 14 s together, about 11 s one after another (an estimate from the
+      speeds; reads not counted). Neither switch touches these calls.
+    - No error lines in the server or engine log. 31 tool-call blocks did not read as a call of a declared tool and
+      went back as text (no earlier count to compare with).
+    - The server log moves to `.1` at a start once it is over 10 MB (one `.1` kept). Copies of the 2026-12-11..12-13 and
+      12-14..12-19 logs are in `/root/strata-log-archive/` in the podman VM.
   - **The wrap-up re-reads the thinking (found on the way).** At a thinking budget the next pass's prompt is the prompt,
     the thinking and the wrap-up. strata-q4-lite continues from what a slot holds only when its tokens begin the new
     prompt. It has decoded past the cut by then (the stop arrives a few tokens late; a drafted window keeps several at
