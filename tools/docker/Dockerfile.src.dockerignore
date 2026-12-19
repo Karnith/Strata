@@ -2,6 +2,10 @@
 # first start (inside the container or on the /terminal/data volume).
 .git
 
+# LOCAL ADDITION (not upstream): Compose credentials stay outside the image.
+.env
+.env.*
+
 # local Python environment (rebuilt in the image)
 .venv/
 __pycache__/

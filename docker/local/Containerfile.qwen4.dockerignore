@@ -1,0 +1,19 @@
+# Containerfile.qwen4 is built from the repository root: send only the files it copies.
+*
+!terminal/serve/server.py
+!terminal/serve/slot_sessions.py
+!build-q4lite-fork/strata-q4-lite
+!build-q4lite-fork/BUILD-q4lite.json
+!docker/local/install_q4lite_local.py
+!terminal/serve/slot_ckpt.py
+!terminal/serve/q4_logprobs.py
+!terminal/serve/slot_priority.py
+!terminal/serve/slot_trace.py
+!terminal/serve/q4_metrics.py
+!terminal/serve/error_text.py
+!terminal/serve/value_probs.py
+!terminal/serve/constrained.py
+!terminal/serve/structured.py
+!terminal/serve/keep_tools.py
+!terminal/serve/thinking_report.py
+!terminal/serve/server_parts/openai_api.py

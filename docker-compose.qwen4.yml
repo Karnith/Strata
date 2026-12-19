@@ -1,0 +1,151 @@
+# Qwen4-35B-A3B for the story engine (storyaiapp). Not for coding: that stays on strata_latest (docker-compose.yml).
+#
+# ONE CONTAINER AT A TIME. Both use the RTX 4090. Stop the other one first:
+#   podman stop -t 120 strata_latest
+#   docker-compose -f docker-compose.qwen4.yml up -d --build
+#   podman logs -f strata_qwen4        # the first start downloads the model into strata-qwen4-data
+# And back:
+#   podman stop -t 120 strata_qwen4
+#   podman start strata_latest
+#
+# Kept apart from the Flash-Next setup:
+#   - its own Compose project (name: below), so up/down/--remove-orphans never see strata_latest;
+#   - its own data volume, strata-qwen4-data: the model, presets, tuning and key live there. It never mounts
+#     strata-data or llm-models;
+#   - its own image tag, localhost/strata-qwen4, so a build never replaces strata:latest;
+#   - its own container name and port (8090; strata_latest is 8089).
+#
+# Image: Strata's published 0.2.29 CUDA 13 image. It carries the signed Qwen4 engine (component strata-q4-lite),
+# which tools/docker/Dockerfile.src does not build. docker/local/Containerfile.qwen4 adds jsonschema, the fork's
+# changed server files and the fork's Qwen4 engine (docs/STORY_ENGINE_PLAN.md) on top, built from the repository root.
+# The way back is the last 0.2.28 image of the fork, localhost/strata-qwen4:0.2.28-fork-p21: put that tag below and
+# recreate.
+name: strata-qwen4
+services:
+  strata_qwen4:
+    image: localhost/strata-qwen4:0.2.29-fork
+    build:
+      context: .
+      dockerfile: docker/local/Containerfile.qwen4
+      args:
+        # ghcr.io/niko1221/strata:0.2.29-cuda13 by its digest: a tag can be published again with other files, as the
+        # 0.2.28-cuda13 tag was on 2026-12-07 (docker/local/Containerfile.qwen4 says more, and checks the base).
+        BASE: ghcr.io/niko1221/strata@sha256:a6a07436053436eda13ee8b6905b149ba6e466eb68a8a3180ee4f3238198cb8e
+    container_name: strata_qwen4
+    devices:
+      - "nvidia.com/gpu=all"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              # device_ids: ["0"]
+              count: 1
+              capabilities: [gpu]
+    stop_grace_period: 2m
+    shm_size: 2gb # Podman's default is 64 MB
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "0.0.0.0:8090:8080"
+    volumes:
+      - strata-qwen4-data:/data
+    environment:
+      FAMILY: qwen4-35b-a3b
+      # Strata's own builds: Compact (11.49 GB), Balanced (22.64 GB), Ultra (28.08 GB). Only these .strata builds
+      # answer several requests at once; Unsloth's GGUF builds answer one at a time.
+      MODEL: Balanced
+      # Story prompts stay flat at about 25,000 tokens (storyaiapp R-027) plus the reply: 48K leaves room.
+      CONTEXT: "49152"
+      # Strata's own rule for Balanced on a 24 GB card (qwen4_family.parallel_for, computed, not measured):
+      # 4 slots at 32K, 3 at 48K or 64K, 2 at 128K. More than that moves some experts to RAM and every reply slows.
+      PARALLEL: "3"
+      VISION: "off"
+      # MTP drafts only while one request is active; with two or more at once it is not used.
+      DRAFTING: mtp
+      # Loop (2 steps) runs one request at a time and turns the drafter off: kept off for the story engine.
+      LOOP: "off"
+      GPU: "0"
+      # No STRATA_SET to start with. From the Flash-Next setup (docker-compose.yml):
+      # - vram-reserve-mib=1300 fixed a Flash-Next stall (2026-11-20, at 484 MiB free). The Qwen4 engine is a different
+      #   program with its own 640 MiB floor, and Strata's slot rule counts that floor: 1300 would leave about 0.64 GiB
+      #   less, enough to push the third slot's share of experts to RAM. Turn it on if this engine stalls:
+      #   STRATA_SET: "vram-reserve-mib=1300"
+      # - conversation-cache-mib: the Qwen4 engine accepts it and ignores it (it cannot set a conversation aside).
+      # - resident-experts and STRATA_ROUTE_TAIL_SKIP: Flash-Next engine settings; the released Qwen4 engine stops with
+      #   exit 2 on a flag it does not know.
+      # strata_prefix / strata_checkpoint reach this engine only with the fork's slot checkpoints on (below). Without
+      # them a slot reuses its cache only when the new prompt extends what the slot already holds.
+      #STRATA_SET: ""
+      # The fork's slot checkpoints on Qwen4 (docs/STORY_ENGINE_PLAN.md, phase 4): checkpoints kept per slot, about
+      # 63 MiB each in RAM. 0 = off (the engine as published). With them on, a prompt that shares its start with an
+      # earlier one reads on from the last checkpoint below the shared part; strata_prefix pins one at the prefix's end
+      # and strata_checkpoint false skips the turn checkpoints. From the shell: STRATA_Q4_SLOT_CKPT=3 docker-compose ... up -d
+      STRATA_Q4_SLOT_CKPT: "${STRATA_Q4_SLOT_CKPT:-0}"
+      # The fork's prefix cache on Qwen4 (problem 4 of the plan): checkpoints that keep their attention cells too, in this much host memory (MiB), shared by
+      # every slot, so a prompt that starts like an earlier one reads on from there whichever slot it lands in (Flash-Next's conversation cache does this).
+      # An entry is 63 MiB of state plus 2.9 MiB per 256 tokens of cells (this container's int8 KV), and prompts that start alike share their cells. It replaces the
+      # per-slot checkpoints above. On here (phase 6, measured 2026-12-05). 16384 since storyaiapp's Q4J (8192) and Q4K (16384), 2026-12-06: lookups lost to a
+      # drop fell from 27 to 3, and the VM had 6.8 GiB left with it full (docs/STORY_ENGINE_PLAN.md, "The prefix cache's size"). 0 = off: STRATA_Q4_PREFIX_CACHE_MIB=0 docker-compose ... up -d
+      STRATA_Q4_PREFIX_CACHE_MIB: "${STRATA_Q4_PREFIX_CACHE_MIB:-16384}"
+      # The fork's decode steps (phase 7): while a prompt marked "strata_priority": "background" is read beside an answer that is not background, the
+      # engine gives that answer this many decode steps for each 256-token chunk it reads of the background prompt (upstream: 1, so the answer streams
+      # at ~8 tokens/s during the read). The background read takes longer by the same steps. 1 = off (as upstream). Not measured yet: off here.
+      STRATA_Q4_DECODE_STEPS: "${STRATA_Q4_DECODE_STEPS:-1}"
+      # The fork's phase 8: 1 = with the prefix cache on, a request that is alone takes the single-request way with the MTP drafter
+      # (about 160 tok/s) whichever session holds slot 0, instead of its session's own slot (about 100 tok/s); its prompt's start comes
+      # back from the cache. On here (measured 2026-12-05: storyaiapp's median turn 125 -> 95 s, docs/STORY_ENGINE_PLAN.md phase 8); 0 = off.
+      STRATA_Q4_SOLO_ALONE: "${STRATA_Q4_SOLO_ALONE:-1}"
+      # The fork's phase 9 (with phase 8): 1 = a request that started beside another one, in a batch slot, goes back to the single-request way
+      # with the drafter once it is left alone (at most twice); the prefix cache resumes it there. Measured 2026-12-06 (docs/STORY_ENGINE_PLAN.md,
+      # phase 9): such a request decoded at 163-171 tok/s instead of 100-108. On here (1) since 2026-12-09, served with it since 2026-12-06; 0 = off.
+      STRATA_Q4_SOLO_AGAIN: "${STRATA_Q4_SOLO_AGAIN:-1}"
+      # The fork's phase 9b (docs/STORY_ENGINE_PLAN.md, phase 9, "What the line found"), two switches, 0 = as before:
+      # STRATA_SESSION_WAIT_CONTINUES=1: with the prefix cache on, a request waits for its session's busy slot only when its prompt continues
+      # that slot's prompt; any other takes a free slot at once (on p28 a session's short side calls waited up to 5 s, 525 s in all).
+      # STRATA_Q4_SOLO_AGAIN_SLOT0=1: with phase 9, a move from batch slot 0 back to the single-request way does not count toward the two
+      # (slot 0 is that way's own state: nothing is read again); on p28 151 requests used both and made 56,786 tokens at half speed.
+      # Off here until measured on the card. On: STRATA_SESSION_WAIT_CONTINUES=1 STRATA_Q4_SOLO_AGAIN_SLOT0=1 docker-compose ... up -d
+      STRATA_SESSION_WAIT_CONTINUES: "${STRATA_SESSION_WAIT_CONTINUES:-0}"
+      STRATA_Q4_SOLO_AGAIN_SLOT0: "${STRATA_Q4_SOLO_AGAIN_SLOT0:-0}"
+      # The fork's drafting with logprobs (Q4-LPSPEC): 1 = a single request that asks for logprobs (strata_value_probs asks for them on every
+      # token) drafts with the MTP drafter, each token's logprobs from the draft window it was checked in; 0 = it decodes one token at a time
+      # (as before). Measured 2026-12-08 (docs/STORY_ENGINE_PLAN.md, value probabilities): 311 value-probability requests decoded at
+      # 197.7 tok/s instead of 138.1, 307 answers byte-identical. On here (1) since 2026-12-09, served with it since 2026-12-08; 0 = off.
+      STRATA_Q4_LP_SPEC: "${STRATA_Q4_LP_SPEC:-1}"
+      # The fork's drafting in batch steps (Q4-BMTP): 1 = when two or more requests decode at once, each step checks one drafter proposal
+      # per request and one drafter pass gives the next ones (BDONE lines say drafts=<checked>:<kept>); 0 = one token per request a step
+      # (as before). Measured 2026-12-09 (docs/STORY_ENGINE_PLAN.md, problem 8): two at once 132-137 -> 152-156 tok/s in all; storyaiapp's
+      # Hollow Pass H5 against H4, about 50 s of 23 minutes. On here (1) since 2026-12-09 (the engine's own default stays 0).
+      # Off: STRATA_Q4_BATCH_MTP=0 docker-compose ... up -d
+      STRATA_Q4_BATCH_MTP: "${STRATA_Q4_BATCH_MTP:-1}"
+      # With batch drafting on: draft only while at most this many requests decode at once (more take the plain step). 2 here.
+      STRATA_Q4_BATCH_MTP_MAX: "${STRATA_Q4_BATCH_MTP_MAX:-2}"
+      # The fork's thinking-budget hold (Q4-HOLD): 1 = a reply whose thinking reaches its budget stops exactly at the cut, so the
+      # wrap-up continues where it stopped; 0 = the engine runs a few tokens past the cut and the wrap-up reads the whole thinking
+      # again (as before). Measured 2026-12-11 (docs/STORY_ENGINE_PLAN.md, phase 9): the pause at a 1,200-token cut 0.35 s -> under 0.06 s.
+      # Off (0) here until it is served for storyaiapp. On: STRATA_Q4_HOLD=1 docker-compose ... up -d
+      STRATA_Q4_HOLD: "${STRATA_Q4_HOLD:-0}"
+      # The fork's trace line (phase 1a): 1 = one line per finished request about its slot (counts, times and hashes,
+      # no text) in the server's log, /data/state/strata/runtime/launch-docker.server.log. On here while storyaiapp is tested; 0 = off.
+      STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-1}"
+      # No engine update at the start. The fork's Qwen4 engine is a local package, chosen by the shape's pin. A start
+      # with a newer published engine in the feed fetches it, and the cleanup after it keeps the two newest by version
+      # number, pin or not: on 2026-12-08 (image p20) it removed the fork's 0.1.75.2-local, and the published 0.1.77 ran
+      # without the prefix cache. A feed folder that does not exist reads as offline: the installed (pinned) engine
+      # runs, nothing is fetched or removed. Empty this to let the start update the engines again.
+      STRATA_UPDATE_FEED: "${STRATA_UPDATE_FEED-/strata-no-feed}"
+      API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
+      NVIDIA_VISIBLE_DEVICES: 0
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # Pin enumeration to PCI bus order so device 0 is always the card in the
+      # top CPU-attached slot (4090 @ 01:00.0), never the GTX 970 (@ 07:00.0).
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: 0
+      #TUNE: "quick"
+
+volumes:
+  strata-qwen4-data:
+    name: strata-qwen4-data

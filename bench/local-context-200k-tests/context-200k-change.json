@@ -1,0 +1,58 @@
+{
+  "changed_utc": "2026-10-08T23:16:36.110890+00:00",
+  "previous_context": 131072,
+  "new_context": 204800,
+  "before": {
+    "args": [
+      "--pack",
+      "/data/packs/iq3_xxs",
+      "--native",
+      "/models/Qwen3.8-Flash-Next/IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+      "--ple-gguf",
+      "/models/Qwen3.8-Flash-Next/IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+      "--expert-profile",
+      "/opt/strata/data/expert-profile.bin",
+      "--expert-cache",
+      "auto",
+      "--prefill",
+      "auto",
+      "--spec",
+      "4",
+      "--spec-min-p",
+      "0.5",
+      "--mtp",
+      "/data/mtp/rt",
+      "--max-context",
+      "131072",
+      "--kv",
+      "int8",
+      "--resident-experts"
+    ],
+    "sampling": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0
+    },
+    "reasoning_budget_tokens": 16384,
+    "anthropic_thinking": "on_request",
+    "reasoning_close_retry": true,
+    "tool_call_recovery": true,
+    "fit_max_tokens": true
+  },
+  "before_machine": {
+    "at": 1791501396,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "used_mib": 23532.0,
+      "total_mib": 24564.0,
+      "util_pct": 0,
+      "temp_c": 45,
+      "power_w": 23.795
+    },
+    "ram": {
+      "used_gib": 37.0,
+      "total_gib": 54.9
+    }
+  }
+}

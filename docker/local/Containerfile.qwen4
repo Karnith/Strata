@@ -1,0 +1,61 @@
+# LOCAL ADDITION (not upstream). The story-engine fork's Qwen4 image (docker-compose.qwen4.yml): Strata's published image,
+# jsonschema (as Containerfile.jsonschema adds it), and the fork's changed server files on top
+# (docs/STORY_ENGINE_PLAN.md). Built from the repository root; Containerfile.qwen4.dockerignore sends only the files
+# copied below, so .env and the rest of the tree never reach the build.
+#
+#   docker-compose -f docker-compose.qwen4.yml build
+#
+# The copied files replace the image's own. They must come from the same Strata version as BASE: every other file of
+# terminal/serve is the image's, and a newer server.py could call what an older image lacks. Check before a BASE change:
+# the server files of the image and of this tree must be the same except for the fork's.
+#
+# BASE is the published ghcr.io/niko1221/strata:0.2.29-cuda13 (built 2026-12-08 08:20 UTC), named by its digest: a
+# tag can be published again with other files, and upstream did so with 0.2.28-cuda13 on 2026-12-07 (an image built on
+# that one, p20, ran the first 0.2.28's server.py beside newer files). Its 212 Python files under serve, strata_control
+# and strata_cli are v0.2.29's (commit 3f72fa282). This tree is v0.2.29 plus main's 62 Intel Arc commits after it: of
+# the copied files only server.py differs from v0.2.29 beyond the fork's changes, by five lines that run on sycl only.
+# The check below stops a build whose base does not hold v0.2.29's server.py.
+ARG BASE=ghcr.io/niko1221/strata@sha256:a6a07436053436eda13ee8b6905b149ba6e466eb68a8a3180ee4f3238198cb8e
+ARG BASE_SERVER_SHA256=934da4aea302800d0c98361641e938f4e107bcfea56a23e6afbc3a355b3a5248
+ARG PYTHON_IMAGE=python:3.12-slim
+
+FROM ${PYTHON_IMAGE} AS jsonschema-deps
+RUN pip install --no-cache-dir --only-binary=:all: --target /deps "jsonschema>=4.23,<5" && rm -rf /deps/bin
+
+FROM ${BASE}
+ARG BASE_SERVER_SHA256
+RUN echo "${BASE_SERVER_SHA256}  /opt/strata/terminal/serve/server.py" | sha256sum -c - \
+ || { echo "the base image's serve/server.py is not v0.2.29's: the fork's server files would not match it" >&2; exit 1; }
+COPY --from=jsonschema-deps /deps /tmp/jsonschema-deps
+RUN P=/opt/strata/terminal/python/bin/python3 \
+ && S=$($P -c "import sysconfig; print(sysconfig.get_paths()['purelib'])") \
+ && cp -a /tmp/jsonschema-deps/. "$S"/ && rm -rf /tmp/jsonschema-deps \
+ && $P -c "import importlib.metadata as m, jsonschema, referencing, rpds; print('jsonschema', m.version('jsonschema'))"
+
+# The fork's server (phase 1a: STRATA_SLOT_TRACE; 1b: strata_session; 3: logprobs on Qwen4; 4: slot checkpoints on
+# Qwen4; 5: strata_priority; Qwen4's experts in VRAM on the monitors; strata_error_text; strata_value_probs and
+# strata_constrained, which also change server_parts/openai_api.py; strata_format_position in structured.py;
+# strata_keep_tools in keep_tools.py; strata_thinking in thinking_report.py: the published 0.2.29's but for them).
+# Line endings as the image's own (a Windows checkout has CRLF), and an import of the server so a broken file fails the
+# build, not the container's start.
+COPY terminal/serve/server.py terminal/serve/slot_sessions.py terminal/serve/slot_ckpt.py terminal/serve/q4_logprobs.py \
+     terminal/serve/slot_priority.py terminal/serve/slot_trace.py terminal/serve/q4_metrics.py \
+     terminal/serve/error_text.py terminal/serve/value_probs.py terminal/serve/constrained.py terminal/serve/structured.py \
+     terminal/serve/keep_tools.py terminal/serve/thinking_report.py \
+     /opt/strata/terminal/serve/
+COPY terminal/serve/server_parts/openai_api.py /opt/strata/terminal/serve/server_parts/
+RUN cd /opt/strata/terminal/serve \
+ && sed -i 's/\r$//' server.py slot_sessions.py slot_ckpt.py q4_logprobs.py slot_priority.py slot_trace.py q4_metrics.py error_text.py value_probs.py constrained.py structured.py keep_tools.py thinking_report.py server_parts/openai_api.py \
+ && chmod 644 server.py slot_sessions.py slot_ckpt.py q4_logprobs.py slot_priority.py slot_trace.py q4_metrics.py error_text.py value_probs.py constrained.py structured.py keep_tools.py thinking_report.py server_parts/openai_api.py \
+ && cd /opt/strata/terminal \
+ && python/bin/python3 -c "import serve.slot_sessions, serve.slot_ckpt, serve.q4_logprobs, serve.slot_priority, serve.slot_trace, serve.q4_metrics, serve.error_text, serve.value_probs, serve.constrained, serve.structured, serve.keep_tools, serve.thinking_report, serve.server; print('fork server ok')"
+
+# The fork's Qwen4 engine (phase 2): docker/local/build-q4lite.sh builds strata-q4-lite into build-q4lite-fork/ first.
+# It is installed as a local package beside the published one and chosen by the shape's pin
+# (docker/local/install_q4lite_local.py); the published package stays in the image.
+COPY build-q4lite-fork/strata-q4-lite build-q4lite-fork/BUILD-q4lite.json docker/local/install_q4lite_local.py /tmp/q4lite/
+RUN cd /tmp/q4lite \
+ && sed -i 's/\r$//' install_q4lite_local.py \
+ && PYTHONPATH=/opt/strata/terminal /opt/strata/terminal/python/bin/python3 install_q4lite_local.py \
+      /tmp/q4lite/strata-q4-lite /tmp/q4lite/BUILD-q4lite.json /opt/strata/components \
+ && rm -rf /tmp/q4lite

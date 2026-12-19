@@ -1,0 +1,40 @@
+{
+  "context": {
+    "native": 204800,
+    "max_positions": 204800
+  },
+  "loaded": true,
+  "activity": {
+    "requests": 18,
+    "in_flight": 0,
+    "last_request_at": 1791502537
+  },
+  "concurrency": {
+    "serving": 1,
+    "requested": 1
+  },
+  "machine": {
+    "at": 1791502599,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "used_mib": 23532.0,
+      "total_mib": 24564.0,
+      "util_pct": 0,
+      "temp_c": 46,
+      "power_w": 23.583
+    },
+    "ram": {
+      "used_gib": 38.2,
+      "total_gib": 54.9
+    }
+  },
+  "memory_kib": {
+    "MemTotal": 57585504,
+    "MemAvailable": 17557652,
+    "SwapTotal": 14680064,
+    "SwapFree": 14680064
+  },
+  "reasoning_budget_tokens": 16384,
+  "fit_max_tokens": true,
+  "configuration_preserved_except_context": true
+}

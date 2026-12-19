@@ -1,0 +1,5 @@
+{
+  "context_slack": 8,
+  "default_prompt_cache": 6,
+  "default_container_context": 32768
+}

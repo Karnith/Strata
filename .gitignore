@@ -27,6 +27,8 @@ td.log
 
 # created by terminal/setup.py on the user's machine
 /terminal/.venv/
+# LOCAL ADDITION (not upstream): Compose credentials
+/.env
 /.venv/
 /terminal/build/
 /build/

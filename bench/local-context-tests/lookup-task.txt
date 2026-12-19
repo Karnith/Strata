@@ -1,0 +1,7 @@
+Locate three defaults in the supplied real source excerpts. These questions concern source-code defaults, not the currently running container's configured values.
+
+1. In serve/server.py, what is the integer value of CTX_SLACK?
+2. In the native generate.cpp Options definition, what is the default integer value of prompt_cache?
+3. In docker-entrypoint.sh, what is the fallback value of CONTEXT when no environment value is supplied?
+
+Return only this JSON object with integer values: {"context_slack": VALUE, "default_prompt_cache": VALUE, "default_container_context": VALUE}. Do not include Markdown or explanations.

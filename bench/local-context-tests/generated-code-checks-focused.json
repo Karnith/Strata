@@ -1,0 +1,7 @@
+{
+  "syntax_valid": false,
+  "syntax_error": "unterminated string literal (detected at line 1373) (<unknown>, line 1373)",
+  "literal_test_headers": 249,
+  "unique_test_names": 249,
+  "execution_skipped": "Invalid Python; no tests or independent checks could run."
+}

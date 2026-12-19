@@ -1,0 +1,360 @@
+{
+  "hardware": {
+    "cpu": "13th Gen Intel(R) Core(TM) i9-13900KF",
+    "physical_cpu_cores": 24,
+    "logical_cpu_threads": 32,
+    "installed_ram_gib": 63.79,
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "nvidia_driver": "581.80",
+    "gpu_power_limit_w": 315,
+    "platform": "Windows host, Podman WSL2, Linux CUDA container",
+    "scope": "Local benchmark; no results published",
+    "wsl_configured_memory_gb": 56,
+    "linux_ram_gib": 54.92,
+    "benchmark_output_tokens": 512,
+    "benchmark_reasoning_effort": "none",
+    "benchmark_temperature": 0
+  },
+  "model": "qwen3.8-flash-next-iq3_xxs",
+  "engine": "0.1.41",
+  "baseline_capacity": 131072,
+  "tested_capacity": 204800,
+  "baseline": [
+    {
+      "prompt_target": 16384,
+      "actual_prompt_tokens": {
+        "median": 16384,
+        "min": 16384,
+        "max": 16384
+      },
+      "prefill_tok_s": {
+        "median": 1984.0,
+        "min": 1336.9,
+        "max": 2049.9
+      },
+      "decode_tok_s": {
+        "median": 112.6,
+        "min": 106.8,
+        "max": 115.1
+      },
+      "first_answer_s": {
+        "median": 8.279,
+        "min": 8.014,
+        "max": 12.351
+      },
+      "total_s": {
+        "median": 12.814,
+        "min": 12.451,
+        "max": 17.137
+      },
+      "expert_hit_rate": {
+        "median": 0.92,
+        "min": 0.901,
+        "max": 0.927
+      }
+    },
+    {
+      "prompt_target": 114688,
+      "actual_prompt_tokens": {
+        "median": 114690,
+        "min": 114690,
+        "max": 114690
+      },
+      "prefill_tok_s": {
+        "median": 2181.3,
+        "min": 2065.3,
+        "max": 2195.5
+      },
+      "decode_tok_s": {
+        "median": 105.6,
+        "min": 105.5,
+        "max": 108.8
+      },
+      "first_answer_s": {
+        "median": 52.659,
+        "min": 52.318,
+        "max": 55.728
+      },
+      "total_s": {
+        "median": 57.499,
+        "min": 57.013,
+        "max": 60.561
+      },
+      "expert_hit_rate": {
+        "median": 0.917,
+        "min": 0.911,
+        "max": 0.918
+      }
+    }
+  ],
+  "candidate": [
+    {
+      "prompt_target": 16384,
+      "actual_prompt_tokens": {
+        "median": 16384,
+        "min": 16384,
+        "max": 16384
+      },
+      "prefill_tok_s": {
+        "median": 1733.1,
+        "min": 1581.7,
+        "max": 1930.1
+      },
+      "decode_tok_s": {
+        "median": 112.2,
+        "min": 107.4,
+        "max": 117.8
+      },
+      "first_answer_s": {
+        "median": 9.478,
+        "min": 8.512,
+        "max": 10.416
+      },
+      "total_s": {
+        "median": 14.026,
+        "min": 12.844,
+        "max": 15.172
+      },
+      "expert_hit_rate": {
+        "median": 0.909,
+        "min": 0.902,
+        "max": 0.912
+      }
+    },
+    {
+      "prompt_target": 114688,
+      "actual_prompt_tokens": {
+        "median": 114690,
+        "min": 114690,
+        "max": 114690
+      },
+      "prefill_tok_s": {
+        "median": 2105.2,
+        "min": 2103.0,
+        "max": 2120.6
+      },
+      "decode_tok_s": {
+        "median": 103.3,
+        "min": 99.4,
+        "max": 105.9
+      },
+      "first_answer_s": {
+        "median": 54.559,
+        "min": 54.164,
+        "max": 54.697
+      },
+      "total_s": {
+        "median": 59.503,
+        "min": 58.986,
+        "max": 59.833
+      },
+      "expert_hit_rate": {
+        "median": 0.902,
+        "min": 0.894,
+        "max": 0.903
+      }
+    },
+    {
+      "prompt_target": 163840,
+      "actual_prompt_tokens": {
+        "median": 163924,
+        "min": 163924,
+        "max": 163924
+      },
+      "prefill_tok_s": {
+        "median": 2084.6,
+        "min": 2068.9,
+        "max": 2111.4
+      },
+      "decode_tok_s": {
+        "median": 96.3,
+        "min": 91.7,
+        "max": 100.0
+      },
+      "first_answer_s": {
+        "median": 78.747,
+        "min": 77.966,
+        "max": 79.344
+      },
+      "total_s": {
+        "median": 84.049,
+        "min": 83.536,
+        "max": 84.45
+      },
+      "expert_hit_rate": {
+        "median": 0.905,
+        "min": 0.903,
+        "max": 0.908
+      }
+    },
+    {
+      "prompt_target": 200704,
+      "actual_prompt_tokens": {
+        "median": 200788,
+        "min": 200788,
+        "max": 200788
+      },
+      "prefill_tok_s": {
+        "median": 2047.2,
+        "min": 2045.5,
+        "max": 2060.0
+      },
+      "decode_tok_s": {
+        "median": 96.6,
+        "min": 91.5,
+        "max": 100.6
+      },
+      "first_answer_s": {
+        "median": 98.21,
+        "min": 97.596,
+        "max": 98.294
+      },
+      "total_s": {
+        "median": 103.371,
+        "min": 102.884,
+        "max": 103.786
+      },
+      "expert_hit_rate": {
+        "median": 0.903,
+        "min": 0.899,
+        "max": 0.909
+      }
+    }
+  ],
+  "matched_capacity_changes": [
+    {
+      "prompt_target": 16384,
+      "decode_change_percent": -0.36,
+      "prefill_change_percent": -12.65
+    },
+    {
+      "prompt_target": 114688,
+      "decode_change_percent": -2.18,
+      "prefill_change_percent": -3.49
+    }
+  ],
+  "source_lookups": [
+    {
+      "prompt_tokens": 163924,
+      "passed": true,
+      "answer": "{\"context_slack\": 8, \"default_prompt_cache\": 6, \"default_container_context\": 32768}"
+    },
+    {
+      "prompt_tokens": 200788,
+      "passed": true,
+      "answer": "{\"context_slack\": 8, \"default_prompt_cache\": 6, \"default_container_context\": 32768}"
+    }
+  ],
+  "reused_prefix": [
+    {
+      "prompt_tokens": 163924,
+      "cached_tokens": 163917,
+      "first_answer_s": 0.14,
+      "quality_passed": true
+    },
+    {
+      "prompt_tokens": 200788,
+      "cached_tokens": 200781,
+      "first_answer_s": 0.158,
+      "quality_passed": true
+    }
+  ],
+  "expert_cache_allocations": {
+    "before": {
+      "capacity_tokens": 131072,
+      "gpu_expert_slots": 9215,
+      "gpu_expert_cache_gib": 14.93
+    },
+    "after": {
+      "capacity_tokens": 204800,
+      "gpu_expert_slots": 8556,
+      "gpu_expert_cache_gib": 13.85
+    },
+    "source": "Native startup logs observed for both configurations; 200K log saved in startup-200k.log."
+  },
+  "baseline_initial_machine": {
+    "at": 1791501115,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "used_mib": 23356.0,
+      "total_mib": 24564.0,
+      "util_pct": 0,
+      "temp_c": 41,
+      "power_w": 23.311
+    },
+    "ram": {
+      "used_gib": 36.1,
+      "total_gib": 54.9
+    }
+  },
+  "candidate_initial_machine": {
+    "at": 1791501493,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "used_mib": 23356.0,
+      "total_mib": 24564.0,
+      "util_pct": 0,
+      "temp_c": 42,
+      "power_w": 23.187
+    },
+    "ram": {
+      "used_gib": 37.3,
+      "total_gib": 54.9
+    }
+  },
+  "final_machine": {
+    "at": 1791502599,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "used_mib": 23532.0,
+      "total_mib": 24564.0,
+      "util_pct": 0,
+      "temp_c": 46,
+      "power_w": 23.583
+    },
+    "ram": {
+      "used_gib": 38.2,
+      "total_gib": 54.9
+    }
+  },
+  "final_server_state": {
+    "context": {
+      "native": 204800,
+      "max_positions": 204800
+    },
+    "loaded": true,
+    "activity": {
+      "requests": 18,
+      "in_flight": 0,
+      "last_request_at": 1791502537
+    },
+    "concurrency": {
+      "serving": 1,
+      "requested": 1
+    },
+    "machine": {
+      "at": 1791502599,
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "used_mib": 23532.0,
+        "total_mib": 24564.0,
+        "util_pct": 0,
+        "temp_c": 46,
+        "power_w": 23.583
+      },
+      "ram": {
+        "used_gib": 38.2,
+        "total_gib": 54.9
+      }
+    },
+    "memory_kib": {
+      "MemTotal": 57585504,
+      "MemAvailable": 17557652,
+      "SwapTotal": 14680064,
+      "SwapFree": 14680064
+    },
+    "reasoning_budget_tokens": 16384,
+    "fit_max_tokens": true,
+    "configuration_preserved_except_context": true
+  }
+}
