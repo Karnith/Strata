@@ -1,0 +1,50 @@
+# LOCAL ADDITION (not upstream). The story-engine fork's Qwen4 image on 0.2.35's main engine (docker-compose.qwen4main.yml):
+# Strata's published image, jsonschema (as Containerfile.jsonschema adds it), and the fork's changed server files on top
+# (docs/STORY_ENGINE_PLAN.md, "Qwen4 on the main engine"). Built from the repository root;
+# Containerfile.qwen4main.dockerignore sends only the files copied below, so .env and the rest of the tree never reach
+# the build.
+#
+#   docker-compose -f docker-compose.qwen4main.yml build
+#
+# 0.2.34 retired strata-q4-lite: every Qwen4-35B-A3B tier runs on the main `strata` engine (the dense half converted
+# once at install, the routed experts read in place from the .strata file). So this image adds no engine: the fork's
+# q4-lite engine and its switches (STRATA_Q4_*) are not here. docker/local/Containerfile.qwen4 stays the p29 recipe.
+#
+# The copied files replace the image's own. They must come from the same Strata version as BASE: every other file of
+# terminal/serve is the image's. BASE is the published ghcr.io/niko1221/strata:0.2.35-cuda13 (built 2026-12-19 14:25 UTC),
+# named by its digest. Its 225 Python files under serve, strata_control and strata_cli are v0.2.35's (commit 1503ce9f3),
+# byte for byte; its engine is 0.1.84 (build debef41f5c88, the 0.2.34 release commit). The check below stops a build
+# whose base does not hold v0.2.35's server.py.
+ARG BASE=ghcr.io/niko1221/strata@sha256:46dacd9f5ddd0c6057744243276d88161e27ae6be406eed9cc08e81e4d3b7836
+ARG BASE_SERVER_SHA256=6b35395723dfd50ede359d2fce4d7ca93495c8e5b4b893f2b28d34ddaf4fd863
+ARG PYTHON_IMAGE=python:3.12-slim
+
+FROM ${PYTHON_IMAGE} AS jsonschema-deps
+RUN pip install --no-cache-dir --only-binary=:all: --target /deps "jsonschema>=4.23,<5" && rm -rf /deps/bin
+
+FROM ${BASE}
+ARG BASE_SERVER_SHA256
+RUN echo "${BASE_SERVER_SHA256}  /opt/strata/terminal/serve/server.py" | sha256sum -c - \
+ || { echo "the base image's serve/server.py is not v0.2.35's: the fork's server files would not match it" >&2; exit 1; }
+COPY --from=jsonschema-deps /deps /tmp/jsonschema-deps
+RUN P=/opt/strata/terminal/python/bin/python3 \
+ && S=$($P -c "import sysconfig; print(sysconfig.get_paths()['purelib'])") \
+ && cp -a /tmp/jsonschema-deps/. "$S"/ && rm -rf /tmp/jsonschema-deps \
+ && $P -c "import importlib.metadata as m, jsonschema, referencing, rpds; print('jsonschema', m.version('jsonschema'))"
+
+# The fork's server on 0.2.35 (STRATA_SLOT_TRACE, strata_session, strata_priority, strata_error_text, strata_value_probs,
+# strata_constrained, strata_format_position in structured.py, strata_keep_tools, strata_thinking; value probabilities
+# and the choice fields also change server_parts/openai_api.py; q4_logprobs.py holds the gate for logprobs on BT lines).
+# Line endings as the image's own (a Windows checkout has CRLF), and an import of the server so a broken file fails the
+# build, not the container's start.
+COPY terminal/serve/server.py terminal/serve/slot_sessions.py terminal/serve/q4_logprobs.py \
+     terminal/serve/slot_priority.py terminal/serve/slot_trace.py \
+     terminal/serve/error_text.py terminal/serve/value_probs.py terminal/serve/constrained.py terminal/serve/structured.py \
+     terminal/serve/keep_tools.py terminal/serve/thinking_report.py \
+     /opt/strata/terminal/serve/
+COPY terminal/serve/server_parts/openai_api.py /opt/strata/terminal/serve/server_parts/
+RUN cd /opt/strata/terminal/serve \
+ && F="server.py slot_sessions.py q4_logprobs.py slot_priority.py slot_trace.py error_text.py value_probs.py constrained.py structured.py keep_tools.py thinking_report.py server_parts/openai_api.py" \
+ && sed -i 's/\r$//' $F && chmod 644 $F \
+ && cd /opt/strata/terminal \
+ && python/bin/python3 -c "import serve.slot_sessions, serve.q4_logprobs, serve.slot_priority, serve.slot_trace, serve.error_text, serve.value_probs, serve.constrained, serve.structured, serve.keep_tools, serve.thinking_report, serve.server; print('fork server ok')"

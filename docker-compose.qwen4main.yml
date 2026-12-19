@@ -1,0 +1,100 @@
+# Qwen4-35B-A3B for the story engine on 0.2.35's main engine (storyaiapp). A test setup beside p29 (docker-compose.qwen4.yml),
+# until the numbers say which one serves (docs/STORY_ENGINE_PLAN.md, "Qwen4 on the main engine").
+#
+# ONE CONTAINER AT A TIME. strata_latest, strata_qwen4 and this one all use the RTX 4090. Stop the others first:
+#   podman stop -t 120 strata_qwen4
+#   docker-compose -f docker-compose.qwen4main.yml up -d --build
+# And back to p29:
+#   podman stop -t 120 strata_qwen4_main
+#   podman start strata_qwen4
+#
+# Kept apart from both other setups:
+#   - its own Compose project (name: below), so up/down/--remove-orphans never see strata_latest or strata_qwen4;
+#   - its own data volume, strata-qwen4-main-data: the converted dense half (models/qwen4-35b-a3b/main/), presets, tuning and
+#     key live there. It never mounts strata-data or strata-qwen4-data;
+#   - the model files themselves live in llm-models (all models do, so none is kept twice), mounted read-only at /models:
+#     llm-models/Qwen4-35B-A3B/ holds Balanced.strata (v2), PLE-Q8_0.gguf, MTP.strata and Vision.strata. They are hard links
+#     to strata-qwen4-data's files (one copy on disk, p29 unchanged). The volume's models/qwen4-35b-a3b/ holds symlinks to
+#     /models/Qwen4-35B-A3B/<file> and the files' .done marks, so the first start converts and does not download;
+#   - its own image tag, localhost/strata-qwen4-main;
+#   - its own container name and port (8091; strata_qwen4 is 8090, strata_latest 8089).
+#
+# Image: Strata's published 0.2.35 CUDA 13 image (by digest) with jsonschema and the fork's server files on top
+# (docker/local/Containerfile.qwen4main). No engine of the fork: 0.2.35 has no strata-q4-lite, so none of p29's
+# STRATA_Q4_* switches exist here. What they did is upstream's own on the main engine or measured anew:
+#   - the thinking-budget hold: the main engine says "hold holdb" itself;
+#   - logprobs (pin=, ckpt=0, logprobs=, allowed=): the main engine's own keys;
+#   - the prefix cache: the main engine's conversation cache (--conversation-cache-mib, STRATA_SET below);
+#   - batch drafting: STRATA_BATCH_MTP below (the engine's --batch-mtp), off as upstream ships it;
+#   - decode steps: the engine's --prefill-yield-tokens (STRATA_SET below), off as upstream ships it.
+name: strata-qwen4-main
+services:
+  strata_qwen4_main:
+    image: localhost/strata-qwen4-main:0.2.35-fork
+    build:
+      context: .
+      dockerfile: docker/local/Containerfile.qwen4main
+      args:
+        # ghcr.io/niko1221/strata:0.2.35-cuda13 by its digest (docker/local/Containerfile.qwen4main says more, and checks the base)
+        BASE: ghcr.io/niko1221/strata@sha256:46dacd9f5ddd0c6057744243276d88161e27ae6be406eed9cc08e81e4d3b7836
+    container_name: strata_qwen4_main
+    devices:
+      - "nvidia.com/gpu=all"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    stop_grace_period: 2m
+    shm_size: 2gb # Podman's default is 64 MB
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "0.0.0.0:8091:8080"
+    volumes:
+      - strata-qwen4-main-data:/data
+      - llm-models:/models:ro
+    environment:
+      FAMILY: qwen4-35b-a3b
+      # The same build as p29: Balanced (22.64 GB), copied into the volume.
+      MODEL: Balanced
+      # As p29: story prompts stay flat at about 25,000 tokens (storyaiapp R-027) plus the reply.
+      CONTEXT: "49152"
+      # As p29: three requests at once (storyaiapp runs up to three). Upstream's default on NVIDIA is the fitted one (up to 8).
+      PARALLEL: "${PARALLEL:-3}"
+      VISION: "off"
+      DRAFTING: mtp
+      LOOP: "off"
+      GPU: "0"
+      # Engine settings for a test, space separated KEY=VALUE (strata launch --set), e.g.
+      #   STRATA_SET="prefill-yield-tokens=512 conversation-cache-mib=16384" docker-compose -f docker-compose.qwen4main.yml up -d
+      STRATA_SET: "${STRATA_SET:-}"
+      # Batch drafting (the engine's --batch-mtp): 1 = each batch window checks one MTP proposal per slot. Upstream: opt-in, "did
+      # not help when every expert is in VRAM" (docs/QWEN4_35B.md section 6, RTX 4090). 0 here until measured for storyaiapp.
+      STRATA_BATCH_MTP: "${STRATA_BATCH_MTP:-0}"
+      # The fork's phase 9b session wait: 1 = a request waits for its session's busy slot only when its prompt continues that
+      # slot's prompt. It is gated on INFO prefix_cache, which the main engine does not say, so it changes nothing here yet.
+      STRATA_SESSION_WAIT_CONTINUES: "${STRATA_SESSION_WAIT_CONTINUES:-0}"
+      # The fork's trace line (phase 1a): one line per finished request about its slot (counts, times and hashes, no text) in
+      # /data/state/strata/runtime/launch-docker.server.log. On for the measurements; 0 = off.
+      STRATA_SLOT_TRACE: "${STRATA_SLOT_TRACE:-1}"
+      # No engine update at the start: the image's 0.1.84 runs, so a measurement names the engine it ran on. A feed folder that
+      # does not exist reads as offline. Empty this to let the start fetch newer engines.
+      STRATA_UPDATE_FEED: "${STRATA_UPDATE_FEED-/strata-no-feed}"
+      API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
+      NVIDIA_VISIBLE_DEVICES: 0
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # Device 0 is the 4090 (@ 01:00.0) in PCI bus order, never the GTX 970 (@ 07:00.0).
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: 0
+
+volumes:
+  strata-qwen4-main-data:
+    name: strata-qwen4-main-data
+  # strata_latest's model volume (docker-compose.yml): never made or removed by this project
+  llm-models:
+    external: true
