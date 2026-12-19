@@ -19471,6 +19471,15 @@ int main(int argc, char** argv) {
             if (!(o.batch > 0 && o.batch_groups > 1 && !stages.empty() && piped_mtp && ver.deferred_commit_on())) return false;
             return (o.batch / o.batch_groups) * pm_slot_rows() <= batch_max_t();
         }();
+        // (the fork) STRATA_BT_LOGPROBS=1 (opt-in, off by default): a batch slot's later tokens carry their LP line on
+        // their BT line ("BT <slot> <id> LP ..."), for a request that asked for logprobs (its first token's LP line follows
+        // its T line, as before).  Only the serial batch loop writes them: one card, or --batch-groups 1, and no slot
+        // reads.  INFO says bt_logprobs=1 then, and the server takes such requests past max_tokens 1.
+        const bool bt_logprobs = [&] {
+            const char* e = std::getenv("STRATA_BT_LOGPROBS");
+            if (e == nullptr || e[0] == '\0' || e[0] == '0') return false;
+            return o.batch > 0 && !(o.batch_groups > 1 && !stages.empty()) && !slot_read_cap;
+        }();
         // what the server's Monitor tab shows (servers before 0.1.8 skip unknown lines until READY)
         {
             size_t free_b = 0, total_b = 0;
@@ -19534,10 +19543,10 @@ int main(int argc, char** argv) {
                                        " slot_cache=" + std::to_string(o.prompt_cache > 0 ? 1 : 0) +
                                        " batch_groups=" + std::to_string(o.batch_groups) +
 #ifdef STRATA_WITH_LOOP
-                                       " slot_read=" + std::to_string(slot_read_cap ? 1 : 0)).c_str() : "",
+                                       " slot_read=" + std::to_string(slot_read_cap ? 1 : 0) + (bt_logprobs ? " bt_logprobs=1" : "")).c_str() : "",
                         loop_info_s.c_str());
 #else
-                                       " slot_read=" + std::to_string(slot_read_cap ? 1 : 0)).c_str() : "");
+                                       " slot_read=" + std::to_string(slot_read_cap ? 1 : 0) + (bt_logprobs ? " bt_logprobs=1" : "")).c_str() : "");
 #endif
             if (strata::core::manifest::enabled()) {   // STRATA_MANIFEST: engine choice and budgets (a diagnostic; off by default)
                 auto& M = strata::core::manifest::instance();
@@ -20133,6 +20142,8 @@ int main(int argc, char** argv) {
             int64_t produced = 0, max_new = 0;
             int64_t drafts_off = 0, drafts_acc = 0;   ///< --batch-mtp: the proposals its windows checked / kept since the admission (BDONE's drafts=, #5890)
             strata::core::SlotHold hold;   ///< GEN / BGEN hold=N:ID (the server's thinking budget): the slot ends with BDONE "hold" after N emitted tokens unless ID came first
+            int lp = -1;                   ///< (the fork) STRATA_BT_LOGPROBS: the request's logprobs=K (-1: none); its BT lines carry LP then
+            std::vector<int32_t> lp_allowed;   ///< ... and its allowed= ids
             Clock::time_point t0;
             // the slot's own conversation cache: the tokens its sessions hold (the prompt, then every token a window
             // fed).  Kept when the request ends (`cached`), so the next turn of that conversation continues from it
@@ -21914,7 +21925,15 @@ int main(int argc, char** argv) {
                 for (int j = 0; j < keep[b]; ++j) {
                     const int32_t y = outb[first[t] + j];
                     sl.ids.push_back(tok[first[t] + j]);
-                    std::printf("BT %d %d\n", b, (int) y);
+                    if (sl.lp >= 0) {   // (the fork) STRATA_BT_LOGPROBS: the token's LP line on its BT line, from its own window row
+                        static std::vector<float> bt_row;
+                        bt_row.resize((size_t) ver.vocab());
+                        if (!ver.copy_logits(first[t] + j, bt_row.data())) bt_row.clear();
+                        std::printf("BT %d %d ", b, (int) y);
+                        print_lp_line(bt_row, y, sl.lp, sl.lp_allowed);
+                    } else {
+                        std::printf("BT %d %d\n", b, (int) y);
+                    }
                     ++sl.produced;
                     strata::core::slot_hold_emitted(sl.hold, (int64_t) y);
                     const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
@@ -27866,9 +27885,20 @@ int main(int argc, char** argv) {
             const int64_t last_turn = turn_at;   // ckpt=0 drops the split there, the root is still looked for before it
             if (!req_ckpt) turn_at = -1;
             int64_t root_at = -1;
+            // (the fork) STRATA_CACHE_ROOT_PAST_LEAD=1 (opt-in, off by default): a short lead turn is passed over.
+            // Qwen4's template writes the reasoning effort as its own system turn before the system prompt, so the
+            // first turn boundary is about ten tokens in and a new chat never got a root there; with this the root is
+            // the first boundary after the lead.  A value above 1 is the longest such lead in tokens (else 64).
+            static const int64_t root_past_lead = [] {
+                const char* e = std::getenv("STRATA_CACHE_ROOT_PAST_LEAD");
+                if (e == nullptr || e[0] == '\0' || e[0] == '0') return (int64_t) 0;
+                const long long v = std::atoll(e);
+                return (int64_t) (v > 1 ? v : 64);
+            }();
             if (o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0))
                 for (int64_t i = 1; i < last_turn; ++i)
                     if (ids[(size_t) i] == o.turn_token) {
+                        if (i < root_past_lead) continue;
                         if (i >= o.prompt_cache_root) root_at = i;
                         break;
                     }
@@ -31301,6 +31331,10 @@ int main(int argc, char** argv) {
                     sl.produced = 1;
                     sl.max_new = admit_max_new;
                     sl.hold = strata::core::slot_hold_from(req_hold_n, req_hold_id, hold_on);   // the thinking budget goes on in the slot's windows (hold_on: the first token was not ID)
+                    if (bt_logprobs && req_logprobs >= 0) {   // (the fork) STRATA_BT_LOGPROBS: its later tokens' LP lines ride on their BT lines
+                        sl.lp = req_logprobs;
+                        sl.lp_allowed = req_allowed;
+                    }
                     sl.t0 = Clock::now();
                     sl.ids = live;
                     {   // the penalty window of the slot's decode: the reply, from the last prompt token (the first window fed it), as the solo loop counts it
