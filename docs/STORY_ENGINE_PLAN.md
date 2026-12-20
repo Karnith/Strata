@@ -1394,6 +1394,29 @@ upstream's own way where it is as good, and to port or add only where it is not.
   conversations fit, ~219 MB each); keeping the PLE file in RAM (`--ple-io`). Requests at different effort levels
   still share no prefix: the effort comes first in Qwen4's template, as it did on p29.
 
+### Flash-Next on 0.2.35 (branch `local-flash-next-main`, 2026-12-19)
+
+The question: does Qwen3.8-Flash-Next run faster on 0.2.35 than on strata_latest, a from-source build of 0.2.13
+(engine 0.1.59.1)? Reading the code says not much is new for Flash-Next. The conversation cache, its pins, the
+message mark and batch drafting were already in 0.2.13; `prefill-yield-tokens` is new. The sampling bug fixed in
+1e5070f73 came in 0.2.20, so 0.2.13 never had it. The measurement will decide.
+
+- **The test container, `strata_flashnext_main`** (`docker-compose.flashnext-main.yml`, port 8092). It uses image e2,
+  so nothing is built. The fork's engine build there is only for Qwen4's shape, so Flash-Next runs the published
+  engine 0.1.84. No fork switch is set. Its settings are strata_latest's: IQ3_XXS, 204,800 tokens of context, 2
+  slots, MTP drafting, the same `STRATA_SET`, and `effort_position` end (set with `POST /config` after the first
+  start).
+- **strata_latest and strata-data stay as they are.** The test container never mounts strata-data. It has its own
+  volume, `strata-flashnext-main-data` (10 MB). The prepared files setup made from the GGUF (the 43 GB expert pack,
+  its dense half and the 1.7 GB MTP drafter) are hard links in llm-models/Qwen3.8-Flash-Next/prepared-iq3_xxs/: one
+  copy on disk, mounted read-only. A listing of strata-data's files before and after the links differs only in their
+  link count (1 to 2). The files setup may rewrite (the drafter's vocabulary, the tokenizer, the pack's index) are
+  copies in the new volume. There is no drafter `tensors/` folder, so setup never checks or rebuilds the drafter.
+- **How it is measured:** `docker/local/flashnext_measure.py`, once against each server, one on the card at a time.
+  It checks six fixed answers, then measures decode alone and two at once, prompt reading at 1k to 64k tokens, what
+  the conversation cache brings back, and one thinking request.
+- **Not measured yet.** storyai was using the card when this was set up.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.

@@ -1,0 +1,93 @@
+# Qwen3.8-Flash-Next IQ3_XXS on 0.2.35's published engine: a speed and answer test beside strata_latest (docker-compose.yml,
+# a from-source build of 0.2.13, engine 0.1.59.1). docs/STORY_ENGINE_PLAN.md, "Flash-Next on 0.2.35", says what is measured.
+#
+# ONE CONTAINER AT A TIME. strata_latest, strata_qwen4, strata_qwen4_main and this one all use the RTX 4090. Stop the
+# running one first, then start this one, and put the serving one back afterwards:
+#   podman stop -t 120 strata_qwen4_main
+#   docker-compose -f docker-compose.flashnext-main.yml up -d
+#   ...
+#   podman stop -t 120 strata_flashnext_main
+#   podman start strata_qwen4_main
+#
+# Kept apart from strata_latest and its volume strata-data (neither is ever mounted, started or changed by this project):
+#   - its own Compose project (name: below), container name and port (8092; strata_latest is 8089, strata_qwen4 8090,
+#     strata_qwen4_main 8091);
+#   - its own data volume, strata-flashnext-main-data, made by hand before the first start (external below, so no
+#     `down -v` removes it). Its presets, tuning, run config and logs live there. It holds:
+#       Strata-data/packs/iq3_xxs/  the prepared expert pack setup made from the GGUF: the small files copied from
+#                                   strata-data, experts.bin and dense.bin symlinks to /models/... (below);
+#       Strata-data/mtp/            the MTP drafter: mtp-q2_0.gguf, rt/experts.bin and rt/dense.bin symlinks to /models/...,
+#                                   the rest copied (rt/draft_vocab.bin is a real copy: setup may rewrite it in place). No
+#                                   tensors/ folder, so setup never verifies or rebuilds the drafter;
+#   - the model files live in llm-models (all models do, so none is kept twice), mounted read-only at /models:
+#       Qwen3.8-Flash-Next/IQ3_XXS/             the two GGUF shards, the same files strata_latest reads;
+#       Qwen3.8-Flash-Next/prepared-iq3_xxs/    the five big prepared files (45 GB): hard links to strata-data's own
+#                                               (one copy on disk; strata-data's files unchanged but for their link count).
+#     The pack and the drafter are made the same way by 0.2.13 and 0.2.35 (tools/iq_pack.py, tools/mtp_pack.py --experts
+#     q2_0, tools/mtp_rt.py), and setup accepts files made before its stamps (prepared_files: REQUIRED 0), so the first start
+#     builds and downloads nothing. /models is read-only, so nothing here can write to those files.
+#
+# Image: the fork's 0.2.35 image (docker-compose.qwen4main.yml), not built here. Its fork engine is installed only for
+# Qwen4's shape, so Flash-Next runs the published engine 0.1.84 (build debef41f5c88). The fork's server files are on top;
+# every field they add is opt-in, and none of the fork's switches is set below, so this runs as upstream's 0.2.35.
+#
+# After the first start (it tunes once, quick, up to about 20 minutes on the card), set the run config as strata_latest's
+# and start again:
+#   curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"set": {"effort_position": "end"}}' \
+#        http://127.0.0.1:8092/config
+#   podman restart -t 120 strata_flashnext_main
+name: strata-flashnext-main
+services:
+  strata_flashnext_main:
+    image: localhost/strata-qwen4-main:0.2.35-fork-e2
+    container_name: strata_flashnext_main
+    devices:
+      - "nvidia.com/gpu=all"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    stop_grace_period: 2m
+    shm_size: 2gb # Podman's default is 64 MB
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "0.0.0.0:8092:8080"
+    volumes:
+      - strata-flashnext-main-data:/data
+      - llm-models:/models:ro
+    environment:
+      # As strata_latest (docker-compose.yml), so the two differ only in the Strata version. The variables a shell may hold
+      # for the other compose files (STRATA_SET, PARALLEL) are not read here: FLASHNEXT_* change them.
+      FAMILY: qwen
+      MODEL: IQ3_XXS
+      MODEL_PATH: /models/Qwen3.8-Flash-Next/IQ3_XXS
+      CONTEXT: "204800"
+      PARALLEL: "${FLASHNEXT_PARALLEL:-2}"
+      VISION: "off"
+      # strata_latest runs the MTP drafter; 0.2.35's auto could take DFlash 2 instead, so it is named.
+      DRAFTING: mtp
+      GPU: "0"
+      STRATA_SET: "${FLASHNEXT_SET:-resident-experts=on STRATA_ROUTE_TAIL_SKIP=0 vram-reserve-mib=1300 conversation-cache-mib=1024}"
+      # No engine update at the start: the image's engine runs, so a measurement names the engine it ran on. A feed folder
+      # that does not exist reads as offline. Empty this to let the start fetch newer engines.
+      STRATA_UPDATE_FEED: "${FLASHNEXT_UPDATE_FEED-/strata-no-feed}"
+      API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
+      NVIDIA_VISIBLE_DEVICES: 0
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # Device 0 is the 4090 (@ 01:00.0) in PCI bus order, never the GTX 970 (@ 07:00.0).
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: 0
+
+volumes:
+  # made and laid out by hand (see above): never made or removed by this project
+  strata-flashnext-main-data:
+    external: true
+  # the model volume: never made or removed by this project
+  llm-models:
+    external: true
