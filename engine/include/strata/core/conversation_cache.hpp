@@ -309,6 +309,14 @@ public:
     ConversationCache(size_t budget, size_t slots, int64_t min_tokens = 0)
         : budget_(budget), slots_(slots), min_tokens_(min_tokens) {}
     bool enabled() const { return budget_ != 0 && slots_ != 0; }
+    /// STRATA_CACHE_PIN_EVICT (the story-engine fork, opt-in): a conversation that holds a pinned shared prefix leaves like
+    /// any other, the oldest first (the guarded donor still stays).  Off (as upstream): it never leaves, so pins from
+    /// different conversations - each keeps its own, and a conversation that borrowed a pinned prefix carries a copy of
+    /// that pin - can fill every slot, and every later park is refused.  The newest borrowers keep a shared pin alive.
+    void set_pin_evict(bool on) { pin_evict_ = on; }
+    bool pin_evict() const { return pin_evict_; }
+    /// How many pinned conversations left to make room (only with set_pin_evict(true)).
+    size_t pin_evictions() const { return pin_evictions_; }
     /// `--conversation-cache-min-tokens`: whether a conversation of this length is worth one of `slots`.  Every
     /// parked conversation costs a whole slot whatever its length, so a client that interleaves short side requests
     /// with one long conversation spends the cache on the side requests and evicts the long one (oldest first) -
@@ -500,7 +508,9 @@ public:
     // with take() but still alive during the exchange; count it against RAM too.
     bool make_room(size_t incoming, size_t held = 0) {
         if (!enabled() || held > budget_ || incoming > budget_ - held) return false;
-        auto stays = [&](size_t i) { return entries_[i].pinned() || (guarded_ != 0 && serials_[i] == guarded_); };
+        auto stays = [&](size_t i) {
+            return (entries_[i].pinned() && !pin_evict_) || (guarded_ != 0 && serials_[i] == guarded_);
+        };
         if (guarded_ != 0 && index_of(guarded_) != SIZE_MAX) {
             // with everything else gone, would it fit beside the entries that stay (the guarded donor and any pinned
             // shared prefix)?  If not, evict nothing
@@ -547,7 +557,7 @@ public:
     /// The bytes the next evict_oldest() frees (0: nothing can go) - for the RAM gate's progress check (evict_for_ram)
     size_t oldest_evictable_bytes() const {
         for (size_t i = 0; i < entries_.size(); ++i)
-            if (!entries_[i].pinned() && !(guarded_ != 0 && serials_[i] == guarded_)) return entries_[i].bytes();
+            if ((pin_evict_ || !entries_[i].pinned()) && !(guarded_ != 0 && serials_[i] == guarded_)) return entries_[i].bytes();
         return 0;
     }
     /// #2253 (PR by alanthinker, from Arthur031221's #1394): what evict_oldest() could give back in all - every parked entry
@@ -556,7 +566,7 @@ public:
     size_t evictable_bytes() const {
         size_t n = 0;
         for (size_t i = 0; i < entries_.size(); ++i)
-            if (!entries_[i].pinned() && !(guarded_ != 0 && serials_[i] == guarded_)) n += entries_[i].bytes();
+            if ((pin_evict_ || !entries_[i].pinned()) && !(guarded_ != 0 && serials_[i] == guarded_)) n += entries_[i].bytes();
         return n;
     }
 
@@ -759,8 +769,11 @@ private:
     // evict_oldest() without handing the memory back (make_room's loop)
     bool drop_oldest() {
         // the oldest entry that holds no pinned shared prefix and is not the guarded (borrowed) donor
+        // (STRATA_CACHE_PIN_EVICT: a pinned one too)
         for (size_t i = 0; i < entries_.size(); ++i) {
-            if (entries_[i].pinned() || (guarded_ != 0 && serials_[i] == guarded_)) continue;
+            const bool pinned = entries_[i].pinned();
+            if ((pinned && !pin_evict_) || (guarded_ != 0 && serials_[i] == guarded_)) continue;
+            if (pinned) ++pin_evictions_;
             bytes_ -= entries_[i].bytes();
             SavedConversation victim = sink_ ? std::move(entries_[i]) : SavedConversation{};
             erase(i);
@@ -780,6 +793,8 @@ private:
     std::deque<uint64_t> serials_;          // entries_[i]'s identity, never reused
     uint64_t next_serial_ = 1, guarded_ = 0;
     bool guard_blocked_ = false;
+    bool pin_evict_ = false;      // STRATA_CACHE_PIN_EVICT (set_pin_evict)
+    size_t pin_evictions_ = 0;
     ConversationKvReuse reuse_;
     SegmentPoolBudget* pool_ = nullptr;   // STRATA_PARK_SEGPOOL_MIB (not owned)
     std::function<void(SavedConversation&&)> sink_;   // P2: where an evicted conversation goes (set_evict_sink)

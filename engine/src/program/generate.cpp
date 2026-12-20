@@ -16879,6 +16879,10 @@ int main(int argc, char** argv) {
         strata::core::ConversationCache conversations(
             o.prompt_cache > 0 ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0,
             (size_t) o.conversation_cache_slots, o.conversation_cache_min_tokens);
+        {   // STRATA_CACHE_PIN_EVICT=1 (the story-engine fork, opt-in): pinned conversations may leave, after the unpinned ones
+            const char* e = std::getenv("STRATA_CACHE_PIN_EVICT");
+            conversations.set_pin_evict(e != nullptr && e[0] != '\0' && e[0] != '0');
+        }
         // The park pools (park_pool_policy.hpp): memory held idle between parks so a park does not pay the first touch of fresh pages.
         //   * the segment pool: one arena for the K/V buffers of parked conversations (STRATA_PARK_SEGPOOL_MIB=N sets its size, 0 turns it
         //     off; unset: min(2 GiB, a quarter of the cache); Linux only, the OS layer of Windows and macOS is not written yet: inert there);
@@ -17393,11 +17397,17 @@ int main(int argc, char** argv) {
             // estimate must stay uncapped: it counts the retained buffers'
             // capacity and directories, and put() charges that same true size -
             // a capped figure would under-evict and overfill the budget.
+            const size_t pin_gone_before = conversations.pin_evictions();
             if (!conversations.make_room(estimate, held)) {
                 std::fprintf(stderr, "strata serve: conversation cache: skip parking (snapshot %zu MiB exceeds available budget)\n",
                              estimate >> 20);
                 return true;
             }
+            if (conversations.pin_evictions() != pin_gone_before)
+                std::fprintf(stderr, "strata serve: conversation cache: %zu pinned conversation%s left to make room "
+                                     "(STRATA_CACHE_PIN_EVICT; %zu so far)\n",
+                             conversations.pin_evictions() - pin_gone_before,
+                             conversations.pin_evictions() - pin_gone_before == 1 ? "" : "s", conversations.pin_evictions());
             const auto t0 = Clock::now();
             try {
                 const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib * 1024 * 1024;
@@ -19543,10 +19553,12 @@ int main(int argc, char** argv) {
                                        " slot_cache=" + std::to_string(o.prompt_cache > 0 ? 1 : 0) +
                                        " batch_groups=" + std::to_string(o.batch_groups) +
 #ifdef STRATA_WITH_LOOP
-                                       " slot_read=" + std::to_string(slot_read_cap ? 1 : 0) + (bt_logprobs ? " bt_logprobs=1" : "")).c_str() : "",
+                                       " slot_read=" + std::to_string(slot_read_cap ? 1 : 0) + (bt_logprobs ? " bt_logprobs=1" : "") +
+                                       (conversations.pin_evict() ? " pin_evict=1" : "")).c_str() : "",
                         loop_info_s.c_str());
 #else
-                                       " slot_read=" + std::to_string(slot_read_cap ? 1 : 0) + (bt_logprobs ? " bt_logprobs=1" : "")).c_str() : "");
+                                       " slot_read=" + std::to_string(slot_read_cap ? 1 : 0) + (bt_logprobs ? " bt_logprobs=1" : "") +
+                                       (conversations.pin_evict() ? " pin_evict=1" : "")).c_str() : "");
 #endif
             if (strata::core::manifest::enabled()) {   // STRATA_MANIFEST: engine choice and budgets (a diagnostic; off by default)
                 auto& M = strata::core::manifest::instance();

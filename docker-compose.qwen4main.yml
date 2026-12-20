@@ -33,7 +33,7 @@
 name: strata-qwen4-main
 services:
   strata_qwen4_main:
-    image: localhost/strata-qwen4-main:0.2.35-fork-e1
+    image: localhost/strata-qwen4-main:0.2.35-fork-e2
     build:
       context: .
       dockerfile: docker/local/Containerfile.qwen4main
@@ -92,6 +92,11 @@ services:
       # The fork's conversation-cache root past a short lead turn (engine 0.1.85-local, opt-in): Qwen4's template writes the
       # effort as its own first turn, so without this a new chat never keeps a root at the end of its system prompt. 0 = off.
       STRATA_CACHE_ROOT_PAST_LEAD: "${STRATA_CACHE_ROOT_PAST_LEAD:-1}"
+      # The fork's pinned conversations that can leave (engine 0.1.85-local from image e2, opt-in): storyai's strata_prefix
+      # pins its prompts' starts, each conversation keeps its own pin, and upstream never evicts a pinned conversation, so
+      # the pins filled every place of the conversation cache and every later park was refused. 1 = a pinned one leaves
+      # like any other, the oldest first (a pin's newest borrowers carry it on). 0 = upstream's rule.
+      STRATA_CACHE_PIN_EVICT: "${STRATA_CACHE_PIN_EVICT:-1}"
       # The fork's phase 9b session wait: 1 = a request waits for its session's busy slot only when its prompt continues that
       # slot's prompt; any other prompt takes a free slot at once, and the conversation cache brings back its start.
       STRATA_SESSION_WAIT_CONTINUES: "${STRATA_SESSION_WAIT_CONTINUES:-1}"

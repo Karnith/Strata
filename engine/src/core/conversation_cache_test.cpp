@@ -551,6 +551,53 @@ int main() {
         check(cache.best(std::vector<int64_t>{1, 2, 3, 4}, {}, true).tokens == 0, "a cleared cache matches nothing");
         check(cache.clear() == 0, "clear() on an empty cache");
     }
+    {   // STRATA_CACHE_PIN_EVICT (the story-engine fork): each conversation keeps its own pin, so pins from different
+        // conversations fill every slot and every later park is refused. With the switch a pinned conversation leaves
+        // like any other, the oldest first; the guarded donor still stays.
+        auto pinned_image = [](std::initializer_list<int32_t> ids) {
+            auto s = image(ids);
+            s.checkpoints.push_back(ConversationCheckpoint{});
+            s.checkpoints.back().ids = {*ids.begin(), *(ids.begin() + 1)};
+            s.checkpoints.back().pinned = true;
+            s.checkpoints.back().gdn.resize(64, 1);
+            return s;
+        };
+        auto has = [](const ConversationCache& c, std::initializer_list<int64_t> ids) {
+            std::vector<int64_t> prompt(ids);
+            prompt.push_back(0);
+            return c.best(prompt, {}, true).tokens == (int64_t) ids.size();
+        };
+        ConversationCache off(1 << 20, 2);
+        check(!off.pin_evict(), "pin eviction is off unless set");
+        check(off.put(pinned_image({1, 2, 3})) && off.put(pinned_image({4, 5, 6})), "off: two pinned conversations park");
+        check(!off.put(image({7, 8, 9})) && off.size() == 2, "off: every slot pinned refuses a new park (as upstream)");
+        check(off.evictable_bytes() == 0 && off.oldest_evictable_bytes() == 0 && !off.evict_oldest() &&
+              off.pin_evictions() == 0, "off: no pinned conversation may go");
+
+        ConversationCache on(1 << 20, 2);
+        on.set_pin_evict(true);
+        check(on.put(pinned_image({1, 2, 3})) && on.put(pinned_image({4, 5, 6})), "on: two pinned conversations park");
+        check(on.evictable_bytes() == on.bytes() && on.oldest_evictable_bytes() == pinned_image({1, 2, 3}).bytes(),
+              "on: pinned conversations count as evictable, the oldest first");
+        check(on.put(image({7, 8, 9})) && on.size() == 2 && on.pin_evictions() == 1 && on.evictions() == 1,
+              "on: a new park takes the oldest (pinned) conversation's place");
+        check(!has(on, {1, 2, 3}) && has(on, {4, 5, 6}) && has(on, {7, 8, 9}), "on: the oldest pinned one left, the newer stays");
+        check(on.oldest_evictable_bytes() == pinned_image({4, 5, 6}).bytes(), "on: the next to go is the oldest, pinned or not");
+        check(on.put(image({10, 11, 12})) && on.pin_evictions() == 2 && !has(on, {4, 5, 6}) && has(on, {7, 8, 9}),
+              "on: an older pinned conversation leaves before a newer unpinned one");
+        check(on.put(image({13, 14, 15})) && on.pin_evictions() == 2 && on.evictions() == 3 && !has(on, {7, 8, 9}),
+              "on: an unpinned one leaves as before and is not counted as pinned");
+
+        ConversationCache guarded(1 << 20, 2);
+        guarded.set_pin_evict(true);
+        check(guarded.put(pinned_image({1, 2, 3})) && guarded.put(pinned_image({4, 5, 6})), "guard: two pinned park");
+        guarded.guard(guarded.best(std::vector<int64_t>{1, 2, 3, 0}, {}, true).serial);
+        check(guarded.put(image({7, 8, 9})) && has(guarded, {1, 2, 3}) && !has(guarded, {4, 5, 6}),
+              "on: the guarded donor stays even as the oldest pinned one; the next pinned leaves");
+        check(guarded.oldest_evictable_bytes() == image({7, 8, 9}).bytes() &&
+              guarded.evictable_bytes() == image({7, 8, 9}).bytes(), "on: the guarded donor is never counted as evictable");
+        guarded.unguard();
+    }
     {
         auto s = image({1, 2, 3});
         ConversationCheckpoint cp;
