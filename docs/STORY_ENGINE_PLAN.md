@@ -1381,6 +1381,15 @@ upstream's own way where it is as good, and to port or add only where it is not.
   sessions and reserve drafts as the play page does.
 - **Serving since 17:19 PST:** image e2, `STRATA_CACHE_PIN_EVICT=1`, 4 slots, `STRATA_SET` =
   `conversation-cache-slots=64 prefill-yield-tokens=1024 STRATA_CACHE_MESSAGE_BOUNDARY=1` (the compose defaults).
+- **storyaiapp's run on e2 (17:25 to 17:51 PST), the server's side.** 417 requests: no park refused (236 in the
+  afternoon run); the cache filled to 64 conversations and 12.85 GB and then let the oldest go (301, 12 of them
+  pinned); no slot wait; the 4th slot was used 9 times; 41.3% of prompt tokens reused; drafts accepted 60.4%.
+  storyai's fingerprints show the storyteller's and the checks' content is new each call.
+- **The whole check (2026-12-19, at fcafc4802, the same containers).** py-tests: 1 failed (`kv_streaming_wanted`, as
+  on upstream main). py-tools: 2 failed (SYCL's `/work` mount, the bench's redaction, as on upstream main). Passed:
+  py-serve, snapshot, host (2,784 tests), cmake-cpu (230 tests), docs, app-gate (7). cuda-compile (the Flash-Next
+  `strata`, sm_89) passed in 74 s; no warning from the new lines. hip-compile, cmake-metal and py-optional did not
+  run (no ROCm, no Mac, no torch).
 - **Not done yet.** The conversation cache's size (12,800 MiB as shipped against p29's 16 GiB: about 60 small
   conversations fit, ~219 MB each); keeping the PLE file in RAM (`--ple-io`). Requests at different effort levels
   still share no prefix: the effort comes first in Qwen4's template, as it did on p29.
