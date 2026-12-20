@@ -67,8 +67,11 @@ services:
       MODEL: Balanced
       # As p29: story prompts stay flat at about 25,000 tokens (storyaiapp R-027) plus the reply.
       CONTEXT: "49152"
-      # As p29: three requests at once (storyaiapp runs up to three). Upstream's default on NVIDIA is the fitted one (up to 8).
-      PARALLEL: "${PARALLEL:-3}"
+      # Four requests at once (p29 had three). Measured on the RTX 4090 (2026-12-19, image e2, 500 tokens each, two rounds):
+      # one to three at once run as fast as with three slots (within the rounds' spread); four at once give 283-299 tok/s in
+      # all and start within 0.51 s, where three slots give 237-241 and the 4th waits 5.0-5.2 s. Upstream's default on
+      # NVIDIA is the fitted one (up to 8).
+      PARALLEL: "${PARALLEL:-4}"
       VISION: "off"
       DRAFTING: mtp
       LOOP: "off"
@@ -78,10 +81,14 @@ services:
       #   conversation-cache-slots=64: room for 64 parked conversations, not 4 (the RAM budget, --conversation-cache-mib
       #     12800, still bounds them). Cached 44% of prompt tokens vs 7%, prompt reading 29.1 vs 37.5 s over 40 calls;
       #   prefill-yield-tokens=1024: a long prompt read beside a streamed reply pauses that reply at most 0.36-0.41 s
-      #     instead of 0.95-1.08 s; the read's first token comes 0.2-0.4 s later (19,567 tokens: 4.62 vs 4.20-4.38 s).
+      #     instead of 0.95-1.08 s; the read's first token comes 0.2-0.4 s later (19,567 tokens: 4.62 vs 4.20-4.38 s);
+      #   STRATA_CACHE_MESSAGE_BOUNDARY=1 (upstream's opt-in): a checkpoint at the start of the last message when at least
+      #     8,192 tokens come before it, so a call that changes only its last message reuses the rest without a pin
+      #     (storyai's narrator retry, ~10k tokens: 10,053 cached and 184-211 ms read, against 6,448 and 671-704 ms);
+      #     the mixed calls read no slower (25.2 vs 25.6 s).
       # Every --set value is also saved in the volume's launch preset (config/strata/launch-presets/docker.json) and comes
       # back on the next start, even one not given again: KEY=off removes a saved one (prompt-cache-root=off did that).
-      STRATA_SET: "${STRATA_SET:-conversation-cache-slots=64 prefill-yield-tokens=1024}"
+      STRATA_SET: "${STRATA_SET:-conversation-cache-slots=64 prefill-yield-tokens=1024 STRATA_CACHE_MESSAGE_BOUNDARY=1}"
       # Batch drafting (the engine's --batch-mtp): 1 = each batch window checks MTP proposals per slot. Upstream: opt-in, "did
       # not help when every expert is in VRAM" (docs/QWEN4_35B.md section 6, RTX 4090). Here on the RTX 4090 (2026-12-19, 500
       # tokens each): alone 189 vs 170 tok/s, two at once 238 vs 160, three 266 vs 215. 0 = off.
@@ -95,7 +102,9 @@ services:
       # The fork's pinned conversations that can leave (engine 0.1.85-local from image e2, opt-in): storyai's strata_prefix
       # pins its prompts' starts, each conversation keeps its own pin, and upstream never evicts a pinned conversation, so
       # the pins filled every place of the conversation cache and every later park was refused. 1 = a pinned one leaves
-      # like any other, the oldest first (a pin's newest borrowers carry it on). 0 = upstream's rule.
+      # like any other, the oldest first (a pin's newest borrowers carry it on). 0 = upstream's rule. Measured (2026-12-19,
+      # 70 conversations of 1,664 tokens, each pinning its system prompt): 0 refused 15 parks once 60 filled the 12,800 MiB
+      # and the last 5 came back with 0 cached; 1 refused none, 23 pinned ones left, the last 5 came back with 1,647.
       STRATA_CACHE_PIN_EVICT: "${STRATA_CACHE_PIN_EVICT:-1}"
       # The fork's phase 9b session wait: 1 = a request waits for its session's busy slot only when its prompt continues that
       # slot's prompt; any other prompt takes a free slot at once, and the conversation cache brings back its start.

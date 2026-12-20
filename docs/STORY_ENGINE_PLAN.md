@@ -1334,11 +1334,56 @@ upstream's own way where it is as good, and to port or add only where it is not.
   | off (as shipped), two runs | 0.95 s, 1.08 s | 4.20 s, 4.38 s |
   | 1024, two runs | 0.41 s, 0.36 s | 4.62 s, 4.62 s |
 
-- **Serving since 16:24 PST:** B plus `prefill-yield-tokens=1024` (the compose default `STRATA_SET`). `--set` values
-  are saved in the volume's launch preset and come back on every start; `prompt-cache-root=off` removed C's.
-- **Not done yet.** Pinned conversations that can leave, last (an engine switch); the conversation cache's size
-  (12,800 MiB as shipped against p29's 16 GiB); keeping the PLE file in RAM (`--ple-io`). Requests at different
-  effort levels still share no prefix: the effort comes first in Qwen4's template, as it did on p29.
+- **From 16:24 PST:** B plus `prefill-yield-tokens=1024` served. `--set` values are saved in the volume's launch
+  preset and come back on every start; `prompt-cache-root=off` removed C's.
+- **storyai's pins (its answers, 2026-12-19).** Only two kinds pinned in that run, 45 calls: the narrator (all but its
+  last message; the kept notes and a 3-passage window change every turn, so each turn's pin is new and dead after the
+  turn) and the mind (its pinned part grows by one message a turn). About two places a turn stay pinned for good;
+  stories are meant to run to thousands of turns, so 64 places would fill too.
+- **Image e2: pinned conversations leave like any other (`STRATA_CACHE_PIN_EVICT=1`, 86c15f0a5).** With the switch,
+  the oldest parked conversation leaves when room is needed, pinned or not; the donor a running request borrows from
+  stays. Off, nothing changes. Upstream only ever keeps "one pin at a time" inside one conversation, and a conversation
+  that borrowed a pinned prefix carries a copy of the pin, so pins spread. `conversation_cache_test` covers the lock
+  (off), oldest-first (on) and the guarded donor. Measured on the card (2026-12-19, `m_pinlock.py`: 70 conversations
+  of 1,664 tokens, each pinning its system prompt, 64 places):
+
+  | | Switch off | Switch on |
+  |---|---|---|
+  | Refused parks | 15 (once 60 conversations filled the 12,800 MiB) | 0 |
+  | Pinned conversations that left | 0 | 23, the oldest first |
+  | The last 5 pinned, asked again | 0 cached | 1,647 cached each |
+  | The first 3 pinned, asked again | 1,647 cached (kept for good) | 0 (gone) |
+
+  The mixed calls (`m_mix.py`) on e2 cache 44% as config B did, prompt reading 25.6 s.
+- **The narrator's calls within a turn (`m_narr.py`, as storyai sends them; 6 messages, ~10k tokens before the last).**
+
+  | Call | No pin | Pin | No pin, message mark |
+  |---|---|---|---|
+  | Reserve draft, sent at the first draft's first piece | 10,075 of 10,079, 22 ms | 10,075, 27 ms | 10,075, 20 ms |
+  | Retry, last message lengthened | 6,448, 671 ms | 10,053, 105 ms | 10,053, 184 ms |
+  | Repair, the draft and a fix request appended | 10,075, 298 ms | 10,079, 221 ms | 10,075, 287 ms |
+  | Another last message | 6,448, 704 ms | 10,053, 68 ms | 10,053, 211 ms |
+
+  The reserve draft reuses the running draft's prompt without a pin. Without a pin or the mark, a changed last message
+  reuses only the system prompt's root. The message mark (`STRATA_CACHE_MESSAGE_BOUNDARY=1`, upstream's opt-in: a
+  checkpoint at the start of the last message when at least 8,192 tokens come before it) covers that without a pin;
+  the mixed calls read no slower with it (25.2 vs 25.6 s).
+- **Four slots (`m_slots.py`, 500 tokens each, temperature 0.7, two rounds).**
+
+  | At once | 3 slots: in all (each) | 4 slots: in all (each) |
+  |---|---|---|
+  | 1 | 155-168 tok/s | 148-167 tok/s |
+  | 2 | 200-238 (106-127) | 196-244 (102-128) |
+  | 3 | 248-261 (85-95) | 258-273 (87-97) |
+  | 4 | 237-241; the 4th waits 5.0-5.2 s | 283-299 (74-81); all start within 0.51 s |
+
+  One to three at once are within the rounds' spread. storyai's first run had no slot waits, but its next sends
+  sessions and reserve drafts as the play page does.
+- **Serving since 17:19 PST:** image e2, `STRATA_CACHE_PIN_EVICT=1`, 4 slots, `STRATA_SET` =
+  `conversation-cache-slots=64 prefill-yield-tokens=1024 STRATA_CACHE_MESSAGE_BOUNDARY=1` (the compose defaults).
+- **Not done yet.** The conversation cache's size (12,800 MiB as shipped against p29's 16 GiB: about 60 small
+  conversations fit, ~219 MB each); keeping the PLE file in RAM (`--ple-io`). Requests at different effort levels
+  still share no prefix: the effort comes first in Qwen4's template, as it did on p29.
 
 ### Later, each only if the numbers ask for it
 
