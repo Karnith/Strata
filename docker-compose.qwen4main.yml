@@ -29,7 +29,7 @@
 #   - the prefix cache: the main engine's conversation cache (--conversation-cache-mib, STRATA_SET below), with its root
 #     past Qwen4's effort turn (STRATA_CACHE_ROOT_PAST_LEAD below);
 #   - batch drafting: STRATA_BATCH_MTP below (the engine's --batch-mtp);
-#   - decode steps: the engine's --prefill-yield-tokens (STRATA_SET below), off as upstream ships it.
+#   - decode steps: the engine's --prefill-yield-tokens (STRATA_SET below), 1024 here (upstream ships it off).
 name: strata-qwen4-main
 services:
   strata_qwen4_main:
@@ -73,9 +73,15 @@ services:
       DRAFTING: mtp
       LOOP: "off"
       GPU: "0"
-      # Engine settings for a test, space separated KEY=VALUE (strata launch --set), e.g.
-      #   STRATA_SET="prefill-yield-tokens=512 conversation-cache-mib=16384" docker-compose -f docker-compose.qwen4main.yml up -d
-      STRATA_SET: "${STRATA_SET:-}"
+      # Engine settings, space separated KEY=VALUE (strata launch --set). The default, measured on the RTX 4090 with storyai's
+      # call shapes (neutral text, 2026-12-19, docs/STORY_ENGINE_PLAN.md "The conversation cache with storyai's calls"):
+      #   conversation-cache-slots=64: room for 64 parked conversations, not 4 (the RAM budget, --conversation-cache-mib
+      #     12800, still bounds them). Cached 44% of prompt tokens vs 7%, prompt reading 29.1 vs 37.5 s over 40 calls;
+      #   prefill-yield-tokens=1024: a long prompt read beside a streamed reply pauses that reply at most 0.36-0.41 s
+      #     instead of 0.95-1.08 s; the read's first token comes 0.2-0.4 s later (19,567 tokens: 4.62 vs 4.20-4.38 s).
+      # Every --set value is also saved in the volume's launch preset (config/strata/launch-presets/docker.json) and comes
+      # back on the next start, even one not given again: KEY=off removes a saved one (prompt-cache-root=off did that).
+      STRATA_SET: "${STRATA_SET:-conversation-cache-slots=64 prefill-yield-tokens=1024}"
       # Batch drafting (the engine's --batch-mtp): 1 = each batch window checks MTP proposals per slot. Upstream: opt-in, "did
       # not help when every expert is in VRAM" (docs/QWEN4_35B.md section 6, RTX 4090). Here on the RTX 4090 (2026-12-19, 500
       # tokens each): alone 189 vs 170 tok/s, two at once 238 vs 160, three 266 vs 215. 0 = off.

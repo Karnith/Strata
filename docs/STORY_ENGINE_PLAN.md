@@ -1296,9 +1296,49 @@ upstream's own way where it is as good, and to port or add only where it is not.
     docs; app-gate.
   - cuda-compile (the Flash-Next `strata`, sm_89 only) passed in 237 s. hip-compile and cmake-metal did not run (no
     ROCm, no Mac). py-optional did not run (torch).
-- **Not done yet.** storyaiapp's own run on the fork image; decode steps; the conversation cache's size (12,800 MiB as
-  shipped against p29's 16 GiB); keeping the PLE file in RAM (`--ple-io`). Requests at different effort levels still
-  share no prefix: the effort comes first in Qwen4's template, as it did on p29.
+- **storyaiapp's first run (2026-12-19, 15:36 to 15:58 PST).** 14 turns in 1,090 s against 1,365 s on p29 (20% less);
+  four 502s, all repaired by storyai; no 400s; 430 requests, no request waited for a slot (so a 4th slot would not
+  help). New tokens read were 40.9% of prompt tokens, against 54.4% on p29 over five days, and drafts accepted 59.2%
+  against 67.2%. The storyteller and the graph checks reused 0 tokens.
+- **Why they reused 0: pins fill the conversation cache.** storyai sends `strata_prefix` from several clients; each
+  becomes the engine's `pin=N`. A parked conversation holding a pinned checkpoint is never evicted (`make_room` and
+  `drop_oldest` in `conversation_cache.hpp` skip it), and "one pinned prefix at a time" holds only inside one
+  conversation, so pins from different conversations pile up. The cache keeps 4 conversations by default
+  (`--conversation-cache-slots`). Once 4 pinned ones were parked, every later park was refused ("skip parking
+  (snapshot N MiB exceeds available budget)", 236 times in storyai's run) with 1.6 to 1.9 GB of the 12,800 MiB
+  used, and nothing new was ever parked again. Requests then reused only the conversation still in the engine.
+  My test calls after the run (no pins) found the same: 48 calls, 0 parked, 42 refused.
+- **The conversation cache with storyai's calls (2026-12-19, RTX 4090, `m_mix.py`).** Neutral text in storyai's
+  shapes, one call at a time, 6 turns of 8 calls: a narrator (6.5k-token system, growing user), a storyteller pair (the
+  second extends the first), three checks (each its own 1.2k-token system, a 5.8k-token user), an exact repeat of
+  the first check, and a mind call (4k-token system). Turns 2 to 6, 40 calls, 233,018 prompt tokens. Each config on a
+  fresh engine, except A (the engine after storyai's run, cache already locked):
+
+  | Config | Cached | Prompt reading | Wall, all calls |
+  |---|---|---|---|
+  | A: as shipped (4 conversations, root at 2,048 tokens) | 7% | 37.5 s | 43.0 s |
+  | B: `conversation-cache-slots=64` | 44% | 29.1 s | 34.2 s |
+  | C: B and `prompt-cache-root=1024` | 54% | 29.8 s | 34.8 s |
+
+  - B: the narrator reuses its 6,457-token system (79%), the mind call its 3,867 (90%), the check repeat all of it.
+    The first storyteller call and the checks still read everything: their system prompts are under 2,048 tokens,
+    so no root is kept.
+  - C: those get a root too (1,433 and 1,180 tokens), but read no faster: the extra checkpoint and borrow cost about
+    what they save. It also parks more (10.4 GB against 8.8 GB after 48 calls). Not kept.
+  - 64 places do not cure the pins, they only give room: pinned conversations still never leave, so a long session
+    can fill 64 places or the 12,800 MiB budget and lock again.
+- **Decode steps (`m_dstep.py`).** One streamed reply of 1,500 tokens; 3 s in, a fresh 19,567-token prompt beside it.
+
+  | `prefill-yield-tokens` | Longest pause in the reply | Read call's first token |
+  |---|---|---|
+  | off (as shipped), two runs | 0.95 s, 1.08 s | 4.20 s, 4.38 s |
+  | 1024, two runs | 0.41 s, 0.36 s | 4.62 s, 4.62 s |
+
+- **Serving since 16:24 PST:** B plus `prefill-yield-tokens=1024` (the compose default `STRATA_SET`). `--set` values
+  are saved in the volume's launch preset and come back on every start; `prompt-cache-root=off` removed C's.
+- **Not done yet.** Pinned conversations that can leave, last (an engine switch); the conversation cache's size
+  (12,800 MiB as shipped against p29's 16 GiB); keeping the PLE file in RAM (`--ple-io`). Requests at different
+  effort levels still share no prefix: the effort comes first in Qwen4's template, as it did on p29.
 
 ### Later, each only if the numbers ask for it
 
