@@ -1415,6 +1415,14 @@ message mark and batch drafting were already in 0.2.13; `prefill-yield-tokens` i
 - **How it is measured:** `docker/local/flashnext_measure.py`, once against each server, one on the card at a time.
   It checks six fixed answers, then measures decode alone and two at once, prompt reading at 1k to 64k tokens, what
   the conversation cache brings back, and one thinking request.
+- **KV streaming, and how much RAM the card can pin here.** KV streaming keeps a slot's conversation memory in RAM and
+  only the last 32,768 positions on the card. At 204,800 tokens that would free an estimated 2.4 GB per slot for
+  experts (setup's 13.7 KB per token, int8; not measured). Setup never turns it on under WSL ("the NVIDIA driver
+  pins only about 1 GB there", docs/DETAILS.md), and Podman's containers run inside WSL2. So it is off in both
+  containers. NVIDIA's CUDA on WSL guide lists pinned memory as limited and gives no number.
+  `docker/local/pin_test.py` measures the number on this PC: it pins 1 GiB blocks both ways the engine can, up to
+  16 GiB, and times copies to the card from pinned and from normal RAM. If several GB pin, KV streaming could be
+  tried as a fork opt-in.
 - **Not measured yet.** storyai was using the card when this was set up.
 
 ### Later, each only if the numbers ask for it
