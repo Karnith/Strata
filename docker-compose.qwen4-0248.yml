@@ -85,6 +85,9 @@ services:
       # image's engine by itself too (STRATA_NO_AUTO_UPDATE=1 unless ALLOW_ENGINE_UPDATE=1).
       STRATA_UPDATE_FEED: "${Q4_0248_UPDATE_FEED-/strata-no-feed}"
       API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
+      # The same key for `strata monitor` inside the container (podman exec -it strata_qwen4_0248 strata monitor): since 0.2.47/0.2.48
+      # the Docker start keeps the key out of the preset (api_key_env, a reference), so the monitor finds none; it reads STRATA_API_KEY.
+      STRATA_API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
       NVIDIA_VISIBLE_DEVICES: 0
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       # Device 0 is the 4090 (@ 01:00.0) in PCI bus order, never the GTX 970 (@ 07:00.0).

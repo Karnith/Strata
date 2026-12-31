@@ -5,9 +5,16 @@ narrator stay accurate). Neutral pictures made here (shapes on colour, PNG, no o
   2. the same turns without pictures, so the pictures' own tokens and time show.
   3. a long streamed text reply; 3 s in, a narrator call with 2 pictures never seen before: the reply's longest pause
      while the pictures are read, and that call's first token.
-    python3 -I m_pics.py BASE_URL ENV_FILE TAG [SIZE]
+    python3 -I m_pics.py BASE_URL ENV_FILE TAG [SIZE]      SIZE: 512 (square) or WxH, e.g. 3840x2160 (4K, as storyai may send)
+Flat shapes compress far better than photos, so a 4K picture here is a small file: the pixels the server decodes and
+scales are a photo's, the bytes sent are not.
+M_PICS_FILES=GLOB[:GLOB...] (optional): real pictures instead (storyai's own, read in place; never copied, and nothing
+but counts, sizes and times is printed). The first three files are the characters, the fourth the first place; the new
+place (turn 3) and the two pictures beside the reply stay generated at SIZE, as no real picture may repeat there.
 """
 import base64
+import glob
+import os
 import json
 import struct
 import sys
@@ -18,7 +25,8 @@ import urllib.request
 import zlib
 
 base, envf, tag = sys.argv[1:4]
-size = int(sys.argv[4]) if len(sys.argv) > 4 else 512
+size_arg = sys.argv[4] if len(sys.argv) > 4 else "512"
+W, H = (int(v) for v in size_arg.lower().split("x")) if "x" in size_arg.lower() else (int(size_arg), int(size_arg))
 key = next(line.split("=", 1)[1].strip().strip('"').strip("'") for line in open(envf, encoding="utf-8") if line.startswith("STRATA_API_KEY="))
 
 TREES = ["oak", "birch", "maple", "pine", "willow", "cedar", "elm", "ash"]
@@ -35,23 +43,37 @@ STORY = [filler(f"Scene{t}", 14, 10 + t) for t in range(16)]
 
 
 def png(seed: int) -> str:
-    """A size x size picture: a background and five shapes, all from `seed` (a data URL)."""
-    w = h = size
+    """A W x H picture: a background and five shapes, all from `seed` (a data URL). Each row is filled run by run."""
+    w, h = W, H
     bg = ((seed * 67) % 200 + 30, (seed * 131) % 200 + 30, (seed * 197) % 200 + 30)
     shapes = []
     for k in range(5):
         v = seed * 7919 + k * 104729
         shapes.append((v % w, (v // 7) % h, 30 + (v // 13) % (w // 4), ((v // 3) % 256, (v // 5) % 256, (v // 11) % 256), k % 2))
     rows = []
+    background = bytes(bg) * w
     for y in range(h):
-        row = bytearray(b"\x00")
-        for x in range(w):
-            c = bg
-            for cx, cy, r, col, square in shapes:
-                if (abs(x - cx) < r and abs(y - cy) < r) if square else ((x - cx) ** 2 + (y - cy) ** 2 < r * r):
-                    c = col
-            row += bytes(c)
-        rows.append(bytes(row))
+        row = bytearray(background)
+        for cx, cy, r, col, square in shapes:      # later shapes paint over earlier ones, as before
+            dy = abs(y - cy)
+            if square:
+                if dy >= r:
+                    continue
+                x0, x1 = cx - r + 1, cx + r      # abs(x - cx) < r
+            else:
+                if dy * dy >= r * r:
+                    continue
+                half = r * r - dy * dy           # (x - cx)^2 < half
+                k = int(half ** 0.5)
+                while k * k >= half:
+                    k -= 1
+                while (k + 1) * (k + 1) < half:
+                    k += 1
+                x0, x1 = cx - k, cx + k + 1
+            x0, x1 = max(0, x0), min(w, x1)
+            if x0 < x1:
+                row[3 * x0:3 * x1] = bytes(col) * (x1 - x0)
+        rows.append(b"\x00" + bytes(row))
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
     data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + \
@@ -120,11 +142,25 @@ def show(label, r):
               f"wall {r.get('wall', 0):.2f} s", flush=True)
 
 
+def from_file(path):
+    data = open(path, "rb").read()
+    kind = "png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "webp" if data[8:12] == b"WEBP" else "jpeg"
+    return f"data:image/{kind};base64," + base64.b64encode(data).decode(), len(data)
+
+
 t_make = time.monotonic()
 chars = [png(s) for s in (1, 2, 3)]
 places = [png(11), png(12)]
 fresh = [png(21), png(22)]
-print(f"{tag}: {size}x{size} pictures made in {time.monotonic() - t_make:.1f} s", flush=True)
+print(f"{tag}: {W}x{H} pictures made in {time.monotonic() - t_make:.1f} s", flush=True)
+files = [f for g in os.environ.get("M_PICS_FILES", "").split(":") if g for f in sorted(glob.glob(g))]
+if files:
+    real = [from_file(f) for f in files[:4]]
+    chars[:min(3, len(real))] = [u for u, _ in real[:3]]
+    if len(real) > 3:
+        places[0] = real[3][0]
+    print(f"{tag}: {len(real)} real pictures ({', '.join(f'{n / 1048576:.1f} MB' for _, n in real)}) as "
+          f"{min(3, len(real))} characters{' and the first place' if len(real) > 3 else ''}", flush=True)
 
 for t in range(5):
     show(f"narrator+pictures turn {t}{' (new place picture)' if t == 3 else ''}", call(narr(t, places[1 if t >= 3 else 0], chars, t)))
