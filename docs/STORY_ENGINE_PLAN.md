@@ -1649,6 +1649,15 @@ The user asked about an abliterated Qwen4 (lower refusals) for storyai. Strata's
 
 ### Later, each only if the numbers ask for it
 
+- **Strata's official Balanced v3 against v2 (the user, 2026-12-31: to test at some point).** Both Qwen4 servers run
+  v2 (22.64 GB); v3 (24.87 GB, retrained, the code marks it "QAT", 2026-12-10) was never installed. The repo has no
+  measured quality comparison of v3 against v2. Web summaries credit v3 with 6x faster prompt reading, but that was
+  the main engine against strata-q4-lite on a small card that spilled: since 0.2.34 every tier, v2 or v3, runs on
+  the main engine (`qwen4_family.main_route_default`), and v2 here already writes 204 tok/s and reads a 19,600-token
+  prompt to its first token in 4.7 s. On the 4090 v3 leaves more experts in RAM than v2's 1,109 of 10,240. The test:
+  download the official v3 into `llm-models` (24.87 GB; not there yet), a container of its own, storyai compares the
+  writing, and the speed is measured beside v2. With SC117's two abliterated files (above) that makes four builds to
+  compare: v2, v3, and each abliterated.
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.
 - Tools together with a structured answer (problem 11).
 - A clear answer instead of a 502 when a structured answer reaches its cap (problem 10). First check what 0.2.28
