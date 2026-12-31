@@ -1,7 +1,7 @@
-# LOCAL ADDITION (not upstream). Qwen4-35B-A3B for the story engine on 0.2.48's main engine: a test beside image e2
-# (docker-compose.qwen4main.yml, 0.2.35, storyaiapp's server on 8091) until the numbers say which one serves
-# (docs/STORY_ENGINE_PLAN.md, "Moving to 0.2.47", then 0.2.48). If it serves, it keeps this name and moves to
-# port 8091, and strata_qwen4_main (e2) stays as the backup that is known to work: only one of them runs at a time.
+# LOCAL ADDITION (not upstream). Qwen4-35B-A3B for the story engine on 0.2.48's main engine. storyaiapp's server since
+# 2026-12-31 (the user's OK), at storyaiapp's address http://10.89.5.1:8091. It replaced image e2
+# (docker-compose.qwen4main.yml, 0.2.35), which stays, stopped, as the backup that is known to work: only one of the two
+# runs at a time. The measurements that chose it: docs/STORY_ENGINE_PLAN.md, "Qwen4 on 0.2.48 against image e2".
 #
 # ONE CONTAINER AT A TIME. strata_latest, strata_qwen4, strata_qwen4_main, strata_flashnext_main and this one all use the
 # RTX 4090. Stop the running one first:
@@ -12,7 +12,9 @@
 #   podman start strata_qwen4_main
 #
 # Kept apart from e2 so e2 stays as it is:
-#   - its own Compose project (name: below), container name and port (8093);
+#   - its own Compose project (name: below) and container name. It publishes e2's port 8091 on e2's network
+#     (strata-qwen4-main_default, external below), so storyaiapp's address 10.89.5.1:8091 stays: from WSL Ubuntu a
+#     container is reached through its network's gateway. The network is only shared; e2's container and volume are not;
 #   - its own data volume, strata-qwen4-0248-data, made by hand before the first start (external below, so no `down -v`
 #     removes it). 0.2.48 makes its own conversion of the dense half there (about 5.2 GB, as e2's volume holds for 0.2.35),
 #     and its own presets, tuning, run config and logs. It never mounts strata-qwen4-main-data, strata-qwen4-data or
@@ -23,22 +25,23 @@
 #
 # Image: Strata's published 0.2.48 CUDA 13 image (by digest) with jsonschema, the fork's server files and the fork's build
 # of the main engine for Qwen4 on top (docker/local/Containerfile.qwen4main; build the engine first with
-# docker/local/build-q4main.sh). The settings are e2's, so the two compare; e2's two other engine switches are upstream's
+# docker/local/build-q4main.sh). The settings are e2's plus four measured on 2026-12-31 (STRATA_MTP_2TIER_VOCAB=0,
+# vram-reserve-mib=100, llguidance, the GPU picture reader); e2's two other engine switches are upstream's
 # own since 0.2.47 and are gone (STRATA_CACHE_PIN_EVICT: #2255 lets older pinned conversations leave;
 # STRATA_CACHE_ROOT_PAST_LEAD: S2 / #12162 puts the root after Qwen4's header turn).
 name: strata-qwen4-0248
 services:
   strata_qwen4_0248:
-    # Q4_0248_TAG / Q4_0248_LLGUIDANCE: the variant with llguidance (upstream's token masks on) is built and run as
-    #   Q4_0248_TAG=0.2.48-fork-g1-llg Q4_0248_LLGUIDANCE=1 docker-compose -f docker-compose.qwen4-0248.yml up -d --build
-    image: localhost/strata-qwen4-main:${Q4_0248_TAG:-0.2.48-fork-g1}
+    # llguidance (upstream's token masks for JSON answers; not in upstream's published image) is in: 24 of 24 valid and
+    # faster once warm, against 47 of 48 without (m_json.py). Without it: Q4_0248_TAG=0.2.48-fork-g1 Q4_0248_LLGUIDANCE=0.
+    image: localhost/strata-qwen4-main:${Q4_0248_TAG:-0.2.48-fork-g1-llg}
     build:
       context: .
       dockerfile: docker/local/Containerfile.qwen4main
       args:
         # ghcr.io/niko1221/strata:0.2.48-cuda13 by its digest (docker/local/Containerfile.qwen4main says more, and checks the base)
         BASE: ghcr.io/niko1221/strata@sha256:0f6952342bcd189cf592fa5b1c63c4a662c6d94d52962c3561184dcb43b9b32f
-        LLGUIDANCE: "${Q4_0248_LLGUIDANCE:-0}"
+        LLGUIDANCE: "${Q4_0248_LLGUIDANCE:-1}"
     container_name: strata_qwen4_0248
     devices:
       - "nvidia.com/gpu=all"
@@ -56,7 +59,7 @@ services:
         soft: -1
         hard: -1
     ports:
-      - "0.0.0.0:8093:8080"
+      - "0.0.0.0:${Q4_0248_PORT:-8091}:8080"
     volumes:
       - strata-qwen4-0248-data:/data
       - llm-models:/models:ro
@@ -66,16 +69,27 @@ services:
       CONTEXT: "49152"
       # As e2 (docker-compose.qwen4main.yml says why four).
       PARALLEL: "${Q4_0248_PARALLEL:-4}"
-      # Pictures: off as e2, so the two compare. The vision runs set Q4_0248_VISION=gpu (0.2.47+: the reader is on the card only
-      # while it reads a picture) or cpu; the reader file is llm-models' Vision.strata, converted into the volume at setup.
-      VISION: "${Q4_0248_VISION:-off}"
+      # Pictures: the GPU reader. It is on the card only while it reads a picture (0.2.47+: it borrows 1,528 MiB of experts,
+      # then gives them back; 0 MiB idle, writing speed unchanged). storyaiapp's own four pictures: 4.4 s, against 18.4 s
+      # with the CPU reader (Q4_0248_VISION=cpu; off turns pictures off). The reader file is llm-models' Vision.strata,
+      # converted into the volume at setup.
+      VISION: "${Q4_0248_VISION:-gpu}"
       DRAFTING: mtp
       LOOP: "off"
       GPU: "0"
-      # e2's engine settings (docker-compose.qwen4main.yml has the numbers that chose them). prefill-yield-tokens=1024 as
-      # e2, so the two compare; 0.2.48's own default for Qwen4 is 512, measured against 1024 with m_dstep.py.
+      # e2's engine settings (docker-compose.qwen4main.yml has the numbers that chose them), and:
+      #   prefill-yield-tokens=1024: 0.2.48's own default for Qwen4 is 512; 512 made the 19.6k read 0.7-0.9 s slower to its
+      #     first token for a barely shorter pause (m_dstep.py);
+      #   vram-reserve-mib=100 (default 700): 9,131 experts on the card instead of 8,710, still 760 MiB free (0.2.48 also keeps
+      #     512 MiB for the slots' KV to grow and 244 MiB for the draft head); no slower, the long reply beside a read faster.
+      # These persist in the volume's preset (config/strata/launch-presets/docker.json) and merge on every start; NAME=off
+      # removes one. prompt-cache-root is not here: 0.2.48's launcher drops it (the preset holds prompt-cache-root=off).
       # Env names of their own (Q4_0248_*) so the shell's STRATA_SET / PARALLEL for e2 never leak in.
-      STRATA_SET: "${Q4_0248_SET:-conversation-cache-slots=64 prefill-yield-tokens=1024 STRATA_CACHE_MESSAGE_BOUNDARY=1}"
+      STRATA_SET: "${Q4_0248_SET:-conversation-cache-slots=64 prefill-yield-tokens=1024 STRATA_CACHE_MESSAGE_BOUNDARY=1 vram-reserve-mib=100}"
+      # 0.2.48 turns on 38 speed switches on this card (sm_89); this one, a two-tier draft vocabulary, cost about 20% of the
+      # writing speed with four slots and batch drafting (m_slots.py: 135-156 against 180-201 tok/s alone). Drafting is
+      # checked against the model, so the text is the same. 1 turns it back on.
+      STRATA_MTP_2TIER_VOCAB: "${Q4_0248_MTP_2TIER:-0}"
       STRATA_BATCH_MTP: "${Q4_0248_BATCH_MTP:-1}"
       # The fork's logprobs on a batch slot's later tokens (the only fork engine switch left since 0.2.47, opt-in).
       STRATA_BT_LOGPROBS: "${Q4_0248_BT_LOGPROBS:-1}"
@@ -93,6 +107,12 @@ services:
       # Device 0 is the 4090 (@ 01:00.0) in PCI bus order, never the GTX 970 (@ 07:00.0).
       CUDA_DEVICE_ORDER: PCI_BUS_ID
       CUDA_VISIBLE_DEVICES: 0
+
+networks:
+  # e2's network (made by docker-compose.qwen4main.yml): its gateway 10.89.5.1 is storyaiapp's address.
+  default:
+    name: strata-qwen4-main_default
+    external: true
 
 volumes:
   strata-qwen4-0248-data:

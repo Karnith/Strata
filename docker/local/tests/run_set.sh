@@ -5,7 +5,8 @@
 # Appends to docker/local/logs/TAG-<date>.txt; m_mix.py's JSON goes to docker/local/logs/m_mix_TAG.json.
 port=${1:?PORT}; tag=${2:?TAG}; scripts=${3:-"m_mix.py m_narr.py m_slots.py m_dstep.py:1 m_dstep.py:2"}
 # Each Compose project has its own podman network, and its gateway is the address that reaches the published port from
-# WSL Ubuntu (127.0.0.1 does not): e2 (strata-qwen4-main_default) 10.89.5.1, strata_qwen4_0248 10.89.6.1. HOST overrides.
+# WSL Ubuntu (127.0.0.1 does not): e2's network strata-qwen4-main_default is 10.89.5.1, and strata_qwen4_0248 joined it on
+# 8091 on 2026-12-31 (it was on its own network, 10.89.6.1, while it was tested on 8093). HOST overrides.
 case $port in 8093) gw=10.89.6.1;; *) gw=10.89.5.1;; esac
 T=/mnt/d/Strata/docker/local/tests; B=http://${HOST:-$gw}:$port; E=/mnt/d/Strata/.env
 L=/mnt/d/Strata/docker/local/logs/$tag-$(date +%F).txt
