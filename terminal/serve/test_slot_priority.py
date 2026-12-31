@@ -99,7 +99,8 @@ class Queue(unittest.TestCase):
             order = self.queue(("a", 20000, False, True), ("b", 20000, False, True))
         self.assertEqual(sorted(order), ["a", "b"])
         self.assertFalse(slot_priority.on(self.e))
-        self.assertFalse(server._admit_ordered(self.e, True))   # the server's own: whoever gets the lock first
+        self.assertTrue(server._admit_ordered(self.e, True))    # upstream's own since 0.2.47 (S4): every new one in order
+        self.assertFalse(server._admit_ordered(self.e, False))  # a continuation: whoever gets the lock first, as before
 
     def test_with_short_first_background_still_comes_last(self):
         with mock.patch.object(server, "ADMIT_SHORT_FIRST", 8192), mock.patch.object(server, "ADMIT_MAX_WAIT_S", 60.0):

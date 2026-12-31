@@ -118,12 +118,14 @@ class OverHttp(unittest.TestCase):
         self.assertNotIn("strata_constrained", c)
         self.assertEqual(len(self.engine.calls), 1)
 
-    def test_without_the_field_tool_choice_none_takes_them_out_as_before(self):
+    def test_without_the_field_tool_choice_none_keeps_them_as_upstream_does(self):
+        # since 0.2.47 (#8649 / #7546) upstream keeps the tools in the prompt for every tool_choice "none"; without the
+        # field our guard does not run and the reply carries no strata_keep_tools
+        offered, _ = self.prompt_of(tool_choice=None, strata_keep_tools=None)
         for value in (None, False):
-            dropped, body = self.prompt_of(strata_keep_tools=value)
-            plain, _ = self.prompt_of(tools=None, tool_choice=None, strata_keep_tools=None)
-            self.assertEqual(dropped, plain)
-            self.assertNotIn("<tools>", self.tok.decode(dropped))
+            kept, body = self.prompt_of(strata_keep_tools=value)
+            self.assertEqual(kept, offered)
+            self.assertIn("<tools>", self.tok.decode(kept))
             self.assertNotIn("strata_keep_tools", body["choices"][0])
 
     def test_with_another_tool_choice_the_field_does_nothing(self):

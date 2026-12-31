@@ -13,7 +13,9 @@ that share their first messages and differ in their schema then share those mess
 resume them.  Without the field (or with "start") the prompt is as before.
 """
 import json
+import re
 import threading
+from urllib.parse import unquote
 
 FORMAT_POSITION = "strata_format_position"          # (the fork) "start" (the default) or "end"
 
@@ -27,6 +29,16 @@ def format_at_end(req) -> bool:
     if pos == "end":
         return True
     raise ValueError(f'{FORMAT_POSITION}: "start" (the default) or "end"')
+
+
+def format_position(req, default: str) -> str:
+    """(The fork) prepare_format's default_position for this request: strata_format_position "end" -> "end", "start" -> "system"
+    (the system turn, where the directive went before upstream's A23), absent -> `default` (upstream's: "end" on Qwen4, else
+    "system").  A response_format.directive_position still wins over both (prepare_format)."""
+    pos = req.get(FORMAT_POSITION) if isinstance(req, dict) else None
+    if pos is None:
+        return default
+    return "end" if format_at_end(req) else "system"
 
 
 class StructuredOutputError(RuntimeError):
@@ -124,11 +136,21 @@ def _only_objects(node, root, refs=()):
     ref = node.get("$ref")
     if isinstance(ref, str) and ref.startswith("#") and ref not in refs:
         target = root
-        for part in ref[1:].split("/")[1:]:
+        # Decode the URI fragment before following the JSON Pointer (RFC 6901).
+        for part in unquote(ref[1:], errors="strict").split("/")[1:]:
             part = part.replace("~1", "/").replace("~0", "~")
-            if not isinstance(target, dict) or part not in target:
+            if isinstance(target, list):
+                try:
+                    index = int(part)
+                except ValueError:
+                    return False
+                if str(index) != part or not 0 <= index < len(target):
+                    return False
+                target = target[index]
+            elif isinstance(target, dict) and part in target:
+                target = target[part]
+            else:
                 return False
-            target = target[part]
         return _only_objects(target, root, refs + (ref,))
     for key in ("anyOf", "oneOf"):
         branches = node.get(key)
@@ -154,11 +176,11 @@ def format_schema(response_format):
     return None
 
 
-def prepare_format(response_format, messages, with_tools=False, at_end=False, *, inject_prompt: bool = True):
+def prepare_format(response_format, messages, with_tools=False, *, inject_prompt: bool = True, default_position: str = "system"):
     """The messages (with the format's directive written into the system turn) and the validator of the reply.  `inject_prompt=False` (a model that takes the schema natively, see
-    format_schema): the format is checked and the validator built, the messages come back as they are.  `at_end` (the fork's
-    strata_format_position "end"): the directive ends the last message when that is a user message; otherwise it ends the first
-    system message, as without it."""
+    format_schema): the format is checked and the validator built, the messages come back as they are.  Where the directive goes:
+    response_format.directive_position, else `default_position` ("end": the end of the last user message, A23 #8940; else the
+    system turn).  The fork's strata_format_position chooses `default_position` on the chat route (format_position)."""
     if response_format is None:
         return messages, None
     if not isinstance(response_format, dict):
@@ -225,13 +247,19 @@ def prepare_format(response_format, messages, with_tools=False, at_end=False, *,
     if response_format.get("repair_latex_escapes") is True:
         validator = _Repairing(validator)
     messages = [dict(message) for message in messages]
-    if at_end and messages and messages[-1].get("role") == "user":
-        content = messages[-1].get("content") or ""
-        if isinstance(content, list):
-            messages[-1]["content"] = content + [{"type": "text", "text": "\n\n" + directive}]
-        else:
-            messages[-1]["content"] = content + "\n\n" + directive
-    elif messages and messages[0].get("role") == "system":
+    pos = response_format.get("directive_position") or default_position
+    at_end = pos == "end"
+    if at_end and messages:
+        # A23 (#8940): optional end-of-last-user-message placement improves schema adherence on Qwen4.
+        target = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
+        if target is not None:
+            content = messages[target].get("content") or ""
+            if isinstance(content, list):
+                messages[target]["content"] = content + [{"type": "text", "text": directive}]
+            else:
+                messages[target]["content"] = content + "\n\n" + directive
+            return messages, validator
+    if messages and messages[0].get("role") == "system":
         content = messages[0].get("content") or ""
         if isinstance(content, list):
             messages[0]["content"] = content + [{"type": "text", "text": directive}]
@@ -252,9 +280,11 @@ def extract_json(text: str) -> str:
     if s.startswith("```"):
         first = s.find("\n")
         if first != -1:
-            end = s.find("```", first + 1)
-            if end != -1:
-                s = s[first + 1:end].strip()
+            # Backticks inside a JSON string are data. A closing fence starts its own line.
+            body = s[first + 1:]
+            end = re.search(r"^[ \t]*```", body, re.MULTILINE)
+            if end:
+                s = body[:end.start()].strip()
     start = s.find("{")
     if start == -1:
         return s

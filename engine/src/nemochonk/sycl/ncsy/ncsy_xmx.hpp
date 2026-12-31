@@ -8,6 +8,15 @@
 
 namespace ncsy {
 
+// Only XMX columns depend on the architecture. Keep 64 lanes per
+// output stripe, the K steps, and non-matrix subgroup sizes unchanged.
+#ifdef NCSY_DG2
+inline constexpr int XMX_N = 8;
+#else
+inline constexpr int XMX_N = 16;
+#endif
+inline constexpr int XMX_GROUPS = 64 / XMX_N;
+
 namespace jmx = sycl::ext::oneapi::experimental::matrix;
 
 inline void to_half(sycl::queue& q, const float* x, sycl::half* y, size_t n) {
@@ -69,6 +78,15 @@ inline void decode16(const uint8_t* W, int N, int K, int n, int k0, const uint8_
         const float eff = static_cast<float>(reinterpret_cast<const sycl::half*>(W + static_cast<size_t>(N) * K)[static_cast<size_t>(n) * (K >> 6) + (k0 >> 6)]);
 #pragma unroll
         for (int p = 0; p < 8; ++p) o[p] = pack2h(eff * static_cast<float>(wp[2 * p]), eff * static_cast<float>(wp[2 * p + 1]));
+    } else if constexpr (CODE == C_S4R) {
+        const size_t halfK = static_cast<size_t>(K) >> 1;
+        const uint8_t* wp = W + static_cast<size_t>(n) * halfK + (k0 >> 1);
+        const float eff_half = static_cast<float>(reinterpret_cast<const sycl::half*>(W + static_cast<size_t>(N) * halfK)[static_cast<size_t>(n) * (K >> 6) + (k0 >> 6)]);
+#pragma unroll
+        for (int p = 0; p < 8; ++p) {
+            const uint32_t b = wp[p];
+            o[p] = pack2h(eff_half * static_cast<float>(2 * static_cast<int>(b & 15u) - 15), eff_half * static_cast<float>(2 * static_cast<int>(b >> 4) - 15));
+        }
     } else if constexpr (CODE == C_MXFP4) {
         const uint8_t* wr = W + static_cast<size_t>(n) * (K >> 1) + (k0 >> 1);
         const uint8_t* sr = W + static_cast<size_t>(N) * (K >> 1) + static_cast<size_t>(n) * (K >> 5);
@@ -92,7 +110,7 @@ template <int CODE, int MT>
 inline void xmx_tile(sycl::sub_group sg, const uint8_t* W, int N, int K, int n0, const sycl::half* Xh, int xrow0, int yrow0, int nrows,
                      float* Y, const int32_t* ymap, int ldy, const uint8_t* e8p, sycl::half* slm_b, float* slm_c) {
     const int l = static_cast<int>(sg.get_local_linear_id());
-    jmx::joint_matrix<sycl::sub_group, float, jmx::use::accumulator, 8, 16> C[MT];
+    jmx::joint_matrix<sycl::sub_group, float, jmx::use::accumulator, 8, XMX_N> C[MT];
 #pragma unroll
     for (int m = 0; m < MT; ++m) jmx::joint_matrix_fill(sg, C[m], 0.0f);
     constexpr int nmt_max = MT;
@@ -102,14 +120,14 @@ inline void xmx_tile(sycl::sub_group sg, const uint8_t* W, int N, int K, int n0,
         uint32_t* b32 = reinterpret_cast<uint32_t*>(slm_b);  // packed pairs: word (p*16 + l) = (k=2p, 2p+1) of column l
         decode16<CODE>(W, N, K, n0 + l, k0, e8p, w);
 #pragma unroll
-        for (int p = 0; p < 8; ++p) b32[p * 16 + l] = w[p];
+        for (int p = 0; p < 8; ++p) b32[p * XMX_N + l] = w[p];
         decode16<CODE>(W, N, K, n0 + l, k0 + 16, e8p, w);
 #pragma unroll
-        for (int p = 0; p < 8; ++p) b32[128 + p * 16 + l] = w[p];
+        for (int p = 0; p < 8; ++p) b32[8 * XMX_N + p * XMX_N + l] = w[p];
         sycl::group_barrier(sg);
-        jmx::joint_matrix<sycl::sub_group, sycl::half, jmx::use::b, 16, 16, jmx::layout::ext_intel_packed> B0, B1;
-        jmx::joint_matrix_load(sg, B0, sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::no>(slm_b), 32);
-        jmx::joint_matrix_load(sg, B1, sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::no>(slm_b + 256), 32);
+        jmx::joint_matrix<sycl::sub_group, sycl::half, jmx::use::b, 16, XMX_N, jmx::layout::ext_intel_packed> B0, B1;
+        jmx::joint_matrix_load(sg, B0, sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::no>(slm_b), 2 * XMX_N);
+        jmx::joint_matrix_load(sg, B1, sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::no>(slm_b + 16 * XMX_N), 2 * XMX_N);
 #pragma unroll
         for (int m = 0; m < nmt_max; ++m) {
             if (m < nmt) {
@@ -126,13 +144,13 @@ inline void xmx_tile(sycl::sub_group sg, const uint8_t* W, int N, int K, int n0,
 #pragma unroll
     for (int m = 0; m < nmt_max; ++m) {
         if (m < nmt) {
-            jmx::joint_matrix_store(sg, C[m], sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::no>(slm_c), 16, jmx::layout::row_major);
+            jmx::joint_matrix_store(sg, C[m], sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::no>(slm_c), XMX_N, jmx::layout::row_major);
             sycl::group_barrier(sg);
             for (int r = 0; r < 8; ++r) {
                 const int rr = m * 8 + r;
                 if (rr < nrows) {
                     const int yr = ymap ? ymap[yrow0 + rr] : (yrow0 + rr);
-                    Y[static_cast<size_t>(yr) * ldy + n0 + l] = slm_c[r * 16 + l];
+                    Y[static_cast<size_t>(yr) * ldy + n0 + l] = slm_c[r * XMX_N + l];
                 }
             }
             sycl::group_barrier(sg);
@@ -143,20 +161,20 @@ inline void xmx_tile(sycl::sub_group sg, const uint8_t* W, int N, int K, int n0,
 // dense: Y[M][N] = Xh[M][K] . W[N][K]^T   (N % 16 == 0, M >= 1; Xh must have 32 rows of slack past M)
 template <int CODE, int MT>
 inline void gemm_xmx_launch(sycl::queue& q, const uint8_t* W, int N, int K, const sycl::half* Xh, float* Y, int M, const uint8_t* e8p) {
-    const int ntile = N / 16;
+    const int ntile = N / XMX_N;
     const int mblk = (M + 8 * MT - 1) / (8 * MT);
     q.submit([&](sycl::handler& h) {
-        sycl::local_accessor<sycl::half, 1> sb(sycl::range<1>(4 * 512), h);
-        sycl::local_accessor<float, 1> sc(sycl::range<1>(4 * 128), h);
-        h.parallel_for(sycl::nd_range<2>(sycl::range<2>(static_cast<size_t>(mblk), ((static_cast<size_t>(ntile) + 3) / 4 * 4) * 16), sycl::range<2>(1, 64)),
-                       [=](sycl::nd_item<2> it) NCSY_SG16 {
+        sycl::local_accessor<sycl::half, 1> sb(sycl::range<1>(64 * 32), h);
+        sycl::local_accessor<float, 1> sc(sycl::range<1>(64 * 8), h);
+        h.parallel_for(sycl::nd_range<2>(sycl::range<2>(static_cast<size_t>(mblk), ((static_cast<size_t>(ntile) + XMX_GROUPS - 1) / XMX_GROUPS) * 64), sycl::range<2>(1, 64)),
+                       [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(XMX_N)]] {
                            auto sg = it.get_sub_group();
                            const int mb = static_cast<int>(it.get_group(0));
-                           const int sgi = static_cast<int>(it.get_local_id(1)) >> 4;
-                           const int nt = static_cast<int>(it.get_group(1)) * 4 + sgi;
+                           const int sgi = static_cast<int>(sg.get_group_linear_id());
+                           const int nt = static_cast<int>(it.get_group(1)) * XMX_GROUPS + sgi;
                            if (nt >= ntile) return;
                            const int m0 = mb * 8 * MT;
-                           xmx_tile<CODE, MT>(sg, W, N, K, nt * 16, Xh, m0, m0, sycl::min(8 * MT, M - m0), Y, nullptr, N, e8p, sb.get_multi_ptr<sycl::access::decorated::no>().get() + sgi * 512, sc.get_multi_ptr<sycl::access::decorated::no>().get() + sgi * 128);
+                           xmx_tile<CODE, MT>(sg, W, N, K, nt * XMX_N, Xh, m0, m0, sycl::min(8 * MT, M - m0), Y, nullptr, N, e8p, sb.get_multi_ptr<sycl::access::decorated::no>().get() + sgi * (32 * XMX_N), sc.get_multi_ptr<sycl::access::decorated::no>().get() + sgi * (8 * XMX_N));
                        });
     });
 }
@@ -164,28 +182,28 @@ inline void gemm_xmx_launch(sycl::queue& q, const uint8_t* W, int N, int K, cons
 // grouped: tiles of up to 32 rows (one expert matrix each); Y row = ymap ? ymap[row] : row, row stride N
 inline void gemm_grouped_xmx(sycl::queue& q, const Tile* tiles, int ntiles, int N, int K, const sycl::half* Xh, float* Y, const int32_t* ymap, const uint8_t* e8p) {
     if (ntiles <= 0) return;
-    const int ntile = N / 16;
-    const size_t g1 = ((static_cast<size_t>(ntile) + 3) / 4 * 4) * 16;
+    const int ntile = N / XMX_N;
+    const size_t g1 = ((static_cast<size_t>(ntile) + XMX_GROUPS - 1) / XMX_GROUPS) * 64;
     q.submit([&](sycl::handler& h) {
-        sycl::local_accessor<sycl::half, 1> sb(sycl::range<1>(4 * 512), h);
-        sycl::local_accessor<float, 1> sc(sycl::range<1>(4 * 128), h);
-        h.parallel_for(sycl::nd_range<2>(sycl::range<2>(static_cast<size_t>(ntiles), g1), sycl::range<2>(1, 64)), [=](sycl::nd_item<2> it) NCSY_SG16 {
+        sycl::local_accessor<sycl::half, 1> sb(sycl::range<1>(64 * 32), h);
+        sycl::local_accessor<float, 1> sc(sycl::range<1>(64 * 8), h);
+        h.parallel_for(sycl::nd_range<2>(sycl::range<2>(static_cast<size_t>(ntiles), g1), sycl::range<2>(1, 64)), [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(XMX_N)]] {
             auto sg = it.get_sub_group();
             const Tile tl = tiles[it.get_group(0)];
-            const int sgi = static_cast<int>(it.get_local_id(1)) >> 4;
-            const int nt = static_cast<int>(it.get_group(1)) * 4 + sgi;
+            const int sgi = static_cast<int>(sg.get_group_linear_id());
+            const int nt = static_cast<int>(it.get_group(1)) * XMX_GROUPS + sgi;
             if (nt >= ntile) return;
-            sycl::half* sbp = sb.get_multi_ptr<sycl::access::decorated::no>().get() + sgi * 512;
-            float* scp = sc.get_multi_ptr<sycl::access::decorated::no>().get() + sgi * 128;
+            sycl::half* sbp = sb.get_multi_ptr<sycl::access::decorated::no>().get() + sgi * (32 * XMX_N);
+            float* scp = sc.get_multi_ptr<sycl::access::decorated::no>().get() + sgi * (8 * XMX_N);
             switch (tl.code) {
-                case C_S2K: xmx_tile<C_S2K, 4>(sg, tl.W, N, K, nt * 16, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
-                case C_S3K: xmx_tile<C_S3K, 4>(sg, tl.W, N, K, nt * 16, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
-                case C_S4K: xmx_tile<C_S4K, 4>(sg, tl.W, N, K, nt * 16, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
-                case C_S5K: xmx_tile<C_S5K, 4>(sg, tl.W, N, K, nt * 16, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
-                case C_S6K: xmx_tile<C_S6K, 4>(sg, tl.W, N, K, nt * 16, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
-                case C_E8P: xmx_tile<C_E8P, 4>(sg, tl.W, N, K, nt * 16, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
-                case C_S8K: xmx_tile<C_S8K, 4>(sg, tl.W, N, K, nt * 16, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
-                default: xmx_tile<C_MXFP4, 4>(sg, tl.W, N, K, nt * 16, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
+                case C_S2K: xmx_tile<C_S2K, 4>(sg, tl.W, N, K, nt * XMX_N, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
+                case C_S3K: xmx_tile<C_S3K, 4>(sg, tl.W, N, K, nt * XMX_N, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
+                case C_S4K: xmx_tile<C_S4K, 4>(sg, tl.W, N, K, nt * XMX_N, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
+                case C_S5K: xmx_tile<C_S5K, 4>(sg, tl.W, N, K, nt * XMX_N, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
+                case C_S6K: xmx_tile<C_S6K, 4>(sg, tl.W, N, K, nt * XMX_N, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
+                case C_E8P: xmx_tile<C_E8P, 4>(sg, tl.W, N, K, nt * XMX_N, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
+                case C_S8K: xmx_tile<C_S8K, 4>(sg, tl.W, N, K, nt * XMX_N, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
+                default: xmx_tile<C_MXFP4, 4>(sg, tl.W, N, K, nt * XMX_N, Xh, tl.row0, tl.row0, tl.nrows, Y, ymap, N, e8p, sbp, scp); break;
             }
         });
     });
@@ -203,6 +221,7 @@ inline bool gemm_xmx(sycl::queue& q, int code, const uint8_t* W, int N, int K, c
         case C_S8K: if (M >= 96) gemm_xmx_launch<C_S8K, 8>(q, W, N, K, Xh, Y, M, e8p); else gemm_xmx_launch<C_S8K, 4>(q, W, N, K, Xh, Y, M, e8p); break;
         case C_MXFP4: if (M >= 96) gemm_xmx_launch<C_MXFP4, 8>(q, W, N, K, Xh, Y, M, e8p); else gemm_xmx_launch<C_MXFP4, 4>(q, W, N, K, Xh, Y, M, e8p); break;
         case C_S8R: if (M >= 96) gemm_xmx_launch<C_S8R, 8>(q, W, N, K, Xh, Y, M, e8p); else gemm_xmx_launch<C_S8R, 4>(q, W, N, K, Xh, Y, M, e8p); break;
+        case C_S4R: if (M >= 96) gemm_xmx_launch<C_S4R, 8>(q, W, N, K, Xh, Y, M, e8p); else gemm_xmx_launch<C_S4R, 4>(q, W, N, K, Xh, Y, M, e8p); break;
         case C_BF16: if (M >= 96) gemm_xmx_launch<C_BF16, 8>(q, W, N, K, Xh, Y, M, e8p); else gemm_xmx_launch<C_BF16, 4>(q, W, N, K, Xh, Y, M, e8p); break;
         default: return false;
     }

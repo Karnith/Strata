@@ -1440,8 +1440,8 @@ Its `main` is merged into this branch, which already holds all the fork's 0.2.35
     no faster on 0.2.35 (config C above), so storyaiapp's question about shorter system prompts is measured again.
 - **What 0.2.47 still lacks, so the fork's change stays:**
   - `STRATA_BT_LOGPROBS`, logprobs on a batch slot's later tokens. 0.2.47 still answers logprobs with `parallel`
-    only for `max_tokens` 1. Its batch loop now writes a slot's tokens in four places (one in 0.2.35), so the change
-    is ported, not merged.
+    only for `max_tokens` 1. Its batch loop writes a slot's tokens in four places, as 0.2.35's did. The fork's change
+    is in the one-card place; the other three are the pipelined path, which runs only with more than one card.
   - The server's `strata_*` fields and their modules, the slot trace and the session wait.
 - **Merge conflicts (dry run):** `conversation_cache.hpp` and its test (upstream's taken, the pin switch and its
   tests go), `generate.cpp` (the two switches go, the logprobs stay), `server.py`, `structured.py`,
@@ -1453,6 +1453,21 @@ Its `main` is merged into this branch, which already holds all the fork's 0.2.35
 - **Before it serves** (when the card, RAM and CPU are free): the engine build, the whole check, storyaiapp's call
   shapes (`m_mix.py` with and without `prompt-cache-root=1024`, `m_narr.py`, `m_slots.py`, `m_dstep.py` at 512 and
   1,024, `m_pinlock.py` with upstream's eviction), then a storyaiapp run. Flash-Next: 0.2.47 against strata_latest.
+- **The merge (2026-12-30), not built or run yet.** The six files are resolved as planned. Only the server tests that
+  cover the merged parts were run (25 files in `terminal/serve`: 443 passed, 3 skipped); the whole check waits for
+  the build. What the merge changed for storyaiapp:
+  - `tool_choice: "none"` now keeps the tools in the prompt for every request, not only with `strata_keep_tools`
+    (upstream #8649 / #7546; the engine bans the call opener). `strata_keep_tools` still works and its guard still
+    runs, so storyaiapp needs no change. Whether to drop the field later is for storyaiapp to say.
+  - `strata_format_position` now chooses upstream's own placement (`default_position`). Without the field, a Qwen4
+    request now gets the format directive at the end of the last user message (upstream A23 #8940); on 0.2.35 it
+    went in the system message. `"start"` still puts it in the system message.
+  - Upstream puts every new request waiting for a slot in arrival order (or short first with
+    `STRATA_ADMIT_SHORT_FIRST`); `strata_priority` background requests still go last.
+  - One merge bug found and fixed by the tests: `strata_constrained` with `tool_choice: "none"` was turned off,
+    because the tools are no longer removed for "none". It now holds the schema as before.
+  - `docker-compose.qwen4main.yml` and `Containerfile.qwen4main` still name the two removed switches. They change
+    with the 0.2.47 image; until then they describe image e2, which reads them.
 
 ### Later, each only if the numbers ask for it
 
