@@ -23,6 +23,8 @@ script reads the API key from the `.env` file it is given and never prints it.
 | `m_bench.py` | Logprobs with batch slots: one request, then two together, at temperature 0, with and without logprobs. Writes the JSON `m_lpcheck.py` reads. Written again on 2026-12-31 after the first one was lost: `python3 -I m_bench.py BASE ENV TAG OUT.json` |
 | `m_lpcheck.py` | Checks a temperature-0 run's logprobs (every token its row's top pick) from `m_bench.py`'s JSON: `python3 -I m_lpcheck.py OUT.json` |
 
+`start_traced.sh TAG COMMAND...` starts a container with both memory recorders running: `vm/mem_trace.sh` (the VM) and `host_mem_trace.ps1` (Windows: free RAM, committed memory, the WSL VM's working set; the VM's file cache counts as used there). Both write to `docker/local/logs/` and print a summary. `check/mem_guard.sh` stops the whole check below 3 GB free in the VM or 2 GB free on Windows.
+
 `../flashnext_measure.py` is the Flash-Next comparison (speed, answers, prompt reading, thinking).
 
 ## Reading the VM (`vm/`)
