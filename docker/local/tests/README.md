@@ -40,6 +40,7 @@ links and volume once (2026-12-19), and each stops if its work is already there.
 | `m_persist.sh` | Which `--set` values strata_qwen4_main's volume preset keeps |
 | `m_ready.sh` | Waits until strata_qwen4_main answers a request |
 | `fn_base.sh` | Lists strata-data's prepared Flash-Next files (sizes, times, inodes, links) and the run config's hash. Compare with `strata-data-baseline-2026-12-19.txt`: only the five big files' link count (2) and the disk's device number may differ |
+| `mem_trace.sh` | Records the VM's memory every second through an engine start (`sh mem_trace.sh TAG [MAX_S]`, then start the container): the lowest free RAM and when, the biggest process then, when and where it settled, swap. Per-second log in `docker/local/logs/mem-TAG.txt` |
 | `mem_settle.sh` | Waits until the VM's available memory settles (three readings 10 s apart within 200 MB) before a model loads. Run it before every start of a Strata container |
 | `q4_vol.sh` | Lists image e2's volume (strata-qwen4-main-data): sizes, inodes, link counts |
 | `q4_0247_vol.sh` | Made the 0.2.47 test volume (strata-qwen4-0247-data) once on 2026-12-31: symlinks to llm-models and e2's small files copied; stops if the volume is not empty |
