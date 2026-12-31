@@ -1,0 +1,100 @@
+# LOCAL ADDITION (not upstream). Qwen4-35B-A3B for the story engine on 0.2.48's main engine: a test beside image e2
+# (docker-compose.qwen4main.yml, 0.2.35, storyaiapp's server on 8091) until the numbers say which one serves
+# (docs/STORY_ENGINE_PLAN.md, "Moving to 0.2.47", then 0.2.48). If it serves, it keeps this name and moves to
+# port 8091, and strata_qwen4_main (e2) stays as the backup that is known to work: only one of them runs at a time.
+#
+# ONE CONTAINER AT A TIME. strata_latest, strata_qwen4, strata_qwen4_main, strata_flashnext_main and this one all use the
+# RTX 4090. Stop the running one first:
+#   podman stop -t 120 strata_qwen4_main
+#   docker-compose -f docker-compose.qwen4-0248.yml up -d --build
+# And back to e2:
+#   podman stop -t 120 strata_qwen4_0248
+#   podman start strata_qwen4_main
+#
+# Kept apart from e2 so e2 stays as it is:
+#   - its own Compose project (name: below), container name and port (8093);
+#   - its own data volume, strata-qwen4-0248-data, made by hand before the first start (external below, so no `down -v`
+#     removes it). 0.2.48 makes its own conversion of the dense half there (about 5.2 GB, as e2's volume holds for 0.2.35),
+#     and its own presets, tuning, run config and logs. It never mounts strata-qwen4-main-data, strata-qwen4-data or
+#     strata-data. Of e2's volume only the files' .done marks and the tokenizer are copied in, so the first start converts
+#     and does not download;
+#   - the model files themselves live in llm-models, mounted read-only at /models; the volume's models/qwen4-35b-a3b/ holds
+#     symlinks to /models/Qwen4-35B-A3B/<file>, as e2's does.
+#
+# Image: Strata's published 0.2.48 CUDA 13 image (by digest) with jsonschema, the fork's server files and the fork's build
+# of the main engine for Qwen4 on top (docker/local/Containerfile.qwen4main; build the engine first with
+# docker/local/build-q4main.sh). The settings are e2's, so the two compare; e2's two other engine switches are upstream's
+# own since 0.2.47 and are gone (STRATA_CACHE_PIN_EVICT: #2255 lets older pinned conversations leave;
+# STRATA_CACHE_ROOT_PAST_LEAD: S2 / #12162 puts the root after Qwen4's header turn).
+name: strata-qwen4-0248
+services:
+  strata_qwen4_0248:
+    # Q4_0248_TAG / Q4_0248_LLGUIDANCE: the variant with llguidance (upstream's token masks on) is built and run as
+    #   Q4_0248_TAG=0.2.48-fork-g1-llg Q4_0248_LLGUIDANCE=1 docker-compose -f docker-compose.qwen4-0248.yml up -d --build
+    image: localhost/strata-qwen4-main:${Q4_0248_TAG:-0.2.48-fork-g1}
+    build:
+      context: .
+      dockerfile: docker/local/Containerfile.qwen4main
+      args:
+        # ghcr.io/niko1221/strata:0.2.48-cuda13 by its digest (docker/local/Containerfile.qwen4main says more, and checks the base)
+        BASE: ghcr.io/niko1221/strata@sha256:0f6952342bcd189cf592fa5b1c63c4a662c6d94d52962c3561184dcb43b9b32f
+        LLGUIDANCE: "${Q4_0248_LLGUIDANCE:-0}"
+    container_name: strata_qwen4_0248
+    devices:
+      - "nvidia.com/gpu=all"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    stop_grace_period: 2m
+    shm_size: 2gb # Podman's default is 64 MB
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "0.0.0.0:8093:8080"
+    volumes:
+      - strata-qwen4-0248-data:/data
+      - llm-models:/models:ro
+    environment:
+      FAMILY: qwen4-35b-a3b
+      MODEL: Balanced
+      CONTEXT: "49152"
+      # As e2 (docker-compose.qwen4main.yml says why four).
+      PARALLEL: "${Q4_0248_PARALLEL:-4}"
+      # Pictures: off as e2, so the two compare. The vision runs set Q4_0248_VISION=gpu (0.2.47+: the reader is on the card only
+      # while it reads a picture) or cpu; the reader file is llm-models' Vision.strata, converted into the volume at setup.
+      VISION: "${Q4_0248_VISION:-off}"
+      DRAFTING: mtp
+      LOOP: "off"
+      GPU: "0"
+      # e2's engine settings (docker-compose.qwen4main.yml has the numbers that chose them). prefill-yield-tokens=1024 as
+      # e2, so the two compare; 0.2.48's own default for Qwen4 is 512, measured against 1024 with m_dstep.py.
+      # Env names of their own (Q4_0248_*) so the shell's STRATA_SET / PARALLEL for e2 never leak in.
+      STRATA_SET: "${Q4_0248_SET:-conversation-cache-slots=64 prefill-yield-tokens=1024 STRATA_CACHE_MESSAGE_BOUNDARY=1}"
+      STRATA_BATCH_MTP: "${Q4_0248_BATCH_MTP:-1}"
+      # The fork's logprobs on a batch slot's later tokens (the only fork engine switch left since 0.2.47, opt-in).
+      STRATA_BT_LOGPROBS: "${Q4_0248_BT_LOGPROBS:-1}"
+      STRATA_SESSION_WAIT_CONTINUES: "${Q4_0248_SESSION_WAIT_CONTINUES:-1}"
+      STRATA_SLOT_TRACE: "${Q4_0248_SLOT_TRACE:-1}"
+      # No engine update at the start: the image's engine runs (the fork's 0.1.100 build, pinned). 0.2.48's start keeps the
+      # image's engine by itself too (STRATA_NO_AUTO_UPDATE=1 unless ALLOW_ENGINE_UPDATE=1).
+      STRATA_UPDATE_FEED: "${Q4_0248_UPDATE_FEED-/strata-no-feed}"
+      API_KEY: "${STRATA_API_KEY:?Set STRATA_API_KEY in .env}"
+      NVIDIA_VISIBLE_DEVICES: 0
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # Device 0 is the 4090 (@ 01:00.0) in PCI bus order, never the GTX 970 (@ 07:00.0).
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: 0
+
+volumes:
+  strata-qwen4-0248-data:
+    name: strata-qwen4-0248-data
+    external: true
+  # strata_latest's model volume (docker-compose.yml): never made or removed by this project
+  llm-models:
+    external: true

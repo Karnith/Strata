@@ -1,4 +1,4 @@
-# LOCAL ADDITION (not upstream). The story-engine fork's Qwen4 image on 0.2.47's main engine (docker-compose.qwen4-0247.yml;
+# LOCAL ADDITION (not upstream). The story-engine fork's Qwen4 image on 0.2.48's main engine (docker-compose.qwen4-0248.yml;
 # image e2 on 0.2.35, docker-compose.qwen4main.yml, is built from branch local-qwen4-main):
 # Strata's published image, jsonschema (as Containerfile.jsonschema adds it), and the fork's changed server files on top
 # (docs/STORY_ENGINE_PLAN.md, "Qwen4 on the main engine"). Built from the repository root;
@@ -16,28 +16,36 @@
 # STRATA_CACHE_PIN_EVICT and STRATA_CACHE_ROOT_PAST_LEAD are gone.
 #
 # The copied files replace the image's own. They must come from the same Strata version as BASE: every other file of
-# terminal/serve is the image's. BASE is the published ghcr.io/niko1221/strata:0.2.47-cuda13 (built 2026-12-30 15:24 UTC),
-# named by its digest. Its 245 Python files under serve, strata_control and strata_cli are v0.2.47's (commit 03bfd7fa6),
-# byte for byte (checked 2026-12-31); its q4_lite engine is 0.1.99 (window 128, kqp_fix 1). The check below stops a build
-# whose base does not hold v0.2.47's server.py.
-ARG BASE=ghcr.io/niko1221/strata@sha256:3e046a99994c3cf5f7d198845f3abec5b8e49ff4e9f2b2a56cb74f3dcd533f69
-ARG BASE_SERVER_SHA256=c7d130c729186f76d8709c68cf5e89c3360d5f33cfa359f6fbc8933385b6822d
+# terminal/serve is the image's. BASE is the published ghcr.io/niko1221/strata:0.2.48-cuda13 (built 2026-12-31 13:52 UTC),
+# named by its digest. Its 248 Python files under serve, strata_control and strata_cli are v0.2.48's (the release commit
+# 41dcd0ad7 and main 0ad1f3d24 alike), byte for byte (checked 2026-12-31); its q4_lite engine is 0.1.100 (window 128,
+# kqp_fix 1). It has no llguidance, so upstream's token masks (serve/constrain.py) stay off. The check below stops a
+# build whose base does not hold v0.2.48's server.py.
+ARG BASE=ghcr.io/niko1221/strata@sha256:0f6952342bcd189cf592fa5b1c63c4a662c6d94d52962c3561184dcb43b9b32f
+ARG BASE_SERVER_SHA256=49e7da4f2d937136b6bad6fcf5f16dd86fa91859462f492915ef4bdb5b52e9db
 ARG PYTHON_IMAGE=python:3.12-slim
+# LLGUIDANCE=1 adds llguidance 1.9.1 (upstream's opt-in for its token masks, serve/constrain.py: with it a JSON answer is masked
+# token by token; without it, as upstream ships, the answer is checked after the turn). --no-deps: the image's numpy stays.
+ARG LLGUIDANCE=0
 
 FROM ${PYTHON_IMAGE} AS jsonschema-deps
-RUN pip install --no-cache-dir --only-binary=:all: --target /deps "jsonschema>=4.23,<5" && rm -rf /deps/bin
+ARG LLGUIDANCE
+RUN pip install --no-cache-dir --only-binary=:all: --target /deps "jsonschema>=4.23,<5" && rm -rf /deps/bin \
+ && if [ "$LLGUIDANCE" = 1 ]; then pip install --no-cache-dir --only-binary=:all: --no-deps --target /deps "llguidance==1.9.1"; fi
 
 FROM ${BASE}
 ARG BASE_SERVER_SHA256
+ARG LLGUIDANCE
 RUN echo "${BASE_SERVER_SHA256}  /opt/strata/terminal/serve/server.py" | sha256sum -c - \
- || { echo "the base image's serve/server.py is not v0.2.47's: the fork's server files would not match it" >&2; exit 1; }
+ || { echo "the base image's serve/server.py is not v0.2.48's: the fork's server files would not match it" >&2; exit 1; }
 COPY --from=jsonschema-deps /deps /tmp/jsonschema-deps
 RUN P=/opt/strata/terminal/python/bin/python3 \
  && S=$($P -c "import sysconfig; print(sysconfig.get_paths()['purelib'])") \
  && cp -a /tmp/jsonschema-deps/. "$S"/ && rm -rf /tmp/jsonschema-deps \
- && $P -c "import importlib.metadata as m, jsonschema, referencing, rpds; print('jsonschema', m.version('jsonschema'))"
+ && $P -c "import importlib.metadata as m, jsonschema, referencing, rpds; print('jsonschema', m.version('jsonschema'))" \
+ && if [ "$LLGUIDANCE" = 1 ]; then $P -c "import importlib.metadata as m, llguidance, llguidance.numpy; print('llguidance', m.version('llguidance'))"; fi
 
-# The fork's server on 0.2.47 (STRATA_SLOT_TRACE, strata_session, strata_priority, strata_error_text, strata_value_probs,
+# The fork's server on 0.2.48 (STRATA_SLOT_TRACE, strata_session, strata_priority, strata_error_text, strata_value_probs,
 # strata_constrained, strata_format_position in structured.py, strata_keep_tools, strata_thinking; value probabilities
 # and the choice fields also change server_parts/openai_api.py; q4_logprobs.py holds the gate for logprobs on BT lines).
 # Line endings as the image's own (a Windows checkout has CRLF), and an import of the server so a broken file fails the

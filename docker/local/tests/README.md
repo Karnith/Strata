@@ -18,6 +18,7 @@ script reads the API key from the `.env` file it is given and never prints it.
 | `m_pinlock.py` | Many pinned conversations against the conversation cache's places |
 | `m_cache.py` | One long shared system brief and different short questions: serial, then three at once |
 | `m_vp.py` | `strata_value_probs` in batch slots beside a long plain request |
+| `m_json.py` | Structured answers in storyai's shapes (a check and a perception call with a JSON schema): 12 one at a time, 3 rounds of 4 at once, temperature 0.7. Valid answers, 502s and speed; for upstream's token masks (llguidance) against the check after the turn: `python3 -I m_json.py BASE ENV TAG` |
 | `m_pics.py` | Pictures in storyai's narrator shape (written 2026-12-31; storyai has not built pictures yet): 3 character and 1 place picture at the start of the user message for 5 turns (a new place picture at turn 3), the same turns without pictures, and a picture call beside a long streamed reply. Neutral pictures made in the script. Needs the server's picture reader on: `python3 -I m_pics.py BASE ENV TAG [SIZE]` |
 | `m_bench.py` | Logprobs with batch slots: one request, then two together, at temperature 0, with and without logprobs. Writes the JSON `m_lpcheck.py` reads. Written again on 2026-12-31 after the first one was lost: `python3 -I m_bench.py BASE ENV TAG OUT.json` |
 | `m_lpcheck.py` | Checks a temperature-0 run's logprobs (every token its row's top pick) from `m_bench.py`'s JSON: `python3 -I m_lpcheck.py OUT.json` |

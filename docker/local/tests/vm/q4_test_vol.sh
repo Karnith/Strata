@@ -1,10 +1,10 @@
 set -e
-# Lays out strata-qwen4-0247-data once (2026-12-31). strata-qwen4-main-data (image e2's) is only read: cp -a of the
+# NEWVOL=<volume> (default strata-qwen4-0248-data). Lays out a Qwen4 test volume once (made for 0.2.47 and 0.2.48 on 2026-12-31). strata-qwen4-main-data (image e2's) is only read: cp -a of the
 # small .done marks and the tokenizer folders. The model files are symlinks to /models (llm-models, read-only in the
-# container); 0.2.47 makes its own conversion of the dense half at the first start.
+# container); the new version makes its own conversion of the dense half at the first start.
 V=/var/lib/containers/storage/volumes
 SRC=$V/strata-qwen4-main-data/_data/Strata-data
-NEW=$V/strata-qwen4-0247-data/_data
+NEW=$V/${NEWVOL:-strata-qwen4-0248-data}/_data
 [ -d "$NEW" ] || { echo "no volume"; exit 1; }
 [ -z "$(ls -A $NEW)" ] || { echo "volume not empty: stop"; ls -la $NEW; exit 1; }
 M=/models/Qwen4-35B-A3B
