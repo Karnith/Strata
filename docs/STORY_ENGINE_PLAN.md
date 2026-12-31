@@ -1534,6 +1534,10 @@ work. One container on the card at a time. All numbers: RTX 4090, WSL2 (52 GB), 
   up to the last checkpoint: pictures in their own message, before the story, end on one, so the next turn reuses them.
   A map needs more detail than 1,024 tokens a picture (a 4K map is read at about 1,350x760); `--vision-tokens` raises
   that, at a longer first read. Not measured: there is no map yet.
+  Pictures are not sent with every call (only when a call needs them, as storyaiapp gets built). Pinned or not, the
+  same pictures came back from the cache after 70 and after 200 other conversations (9,448 of 10,248 tokens, 0.63 s;
+  `m_picpin.py`): 0.2.48's disk tier for parked conversations (3.9 GB by then, up to 32 GB) brings them back. A pin
+  (`strata_prefix` `{"messages": 2}` with the pictures in the second message) matters only once that tier is full.
 - **Memory.** A start fills the VM's file cache (the launcher checks all 22.6 GB of model files) and the parked
   conversations grow up to 8 GB; with the VM's 52 GB limit, Windows fell under 2 GB free twice and the watchdog stopped
   the test scripts. Clearing the VM's clean cache before and after each start (`vm/drop_cache.sh`, the user's OK) keeps
