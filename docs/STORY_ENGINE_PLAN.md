@@ -1614,6 +1614,15 @@ narrator code. Their refused drafts copy whole sentences (median 3). Thinking th
   redrafts), each sent 4 times as captured (streamed, 0.7 / 0.8 / 20, presence 0, effort low, budget 4,096,
   `strata_prefix {"messages": 3-5}`, no seed), scored by its own check (runs of 12 words shared with the last 5
   passages). The 0.2.48 half ran first; the e2 window is about 70 minutes (the 40 replays, then 4 live runs of 8 turns).
+- **The replay's answer (storyai, 2026-12-31): not the engine.** The same 10 requests, 4 replies each, its own check
+  with no repair: 0.2.48 refused 18 of 40 for repeating (mean 2.35 copied sentences), e2 20 of 40 (5.03). It depends
+  on the request far more than on the server (one request 4 of 4 on 0.2.48, another 4 of 4 on e2); all 80 finished
+  normally. Live runs with today's app: e2 1.24 repetition redrafts a turn (29 turns), 0.2.48 1.57 (30 turns), e2
+  on 22 December 0.25. Both servers repeat about five times as often as then, so the change is on storyai's side.
+  Its lead: a one-line comment edit to its profile on 31 December changed the profile's hash, its stage cache keys
+  on that hash, so every run since plays a newly staged world (the narrator's system message grew from 6,476 to
+  6,510 tokens, as the trace showed). storyai tests it by restoring the old hash. Nothing more is needed here;
+  0.2.48 serves again.
 
 ### Abliterated Balanced files for a later test (2026-12-31)
 
