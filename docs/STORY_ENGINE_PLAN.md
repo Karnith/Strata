@@ -1545,6 +1545,41 @@ work. One container on the card at a time. All numbers: RTX 4090, WSL2 (52 GB), 
 - **`strata monitor` in the container** needs the key: 0.2.48's Docker start keeps it out of the preset. The compose
   file now gives the container `STRATA_API_KEY`, so `podman exec -it strata_qwen4_0248 strata monitor` works again.
 
+### storyai's first run on 0.2.48: repeats, checks' reuse, the narrator's first call (2026-12-31)
+
+storyai's run (73 calls valid, 205-230 tok/s writing) raised three questions. Read from the code and the server logs
+(counts only), plus two small tests on the idle server (`m_sample.py`, `m_checkpin.py`, neutral text):
+
+- **The narrator repeats more (8 redrafts in 32 turns on 0.2.35, 20 in 13 on 0.2.48). Not found on the server side.**
+  The request's temperature, top_p and top_k win over everything, as before; presence 0.0 is "off"; no repetition,
+  DRY or presence default is added; neither volume has a `sampling` block or shared Chat settings; seeds are fresh per
+  request; the sampler is unchanged for 0.7 (only NaN and tiny temperatures became greedy). Drafted tokens are kept
+  only when they equal a token sampled from the model, so drafting does not change the sampling. Measured: 8 sampled
+  replies to one prompt were all different, none was the greedy one, and they shared 0.5 words (thinking off) and 6.4
+  words (thinking low) with it from the start. The narrator's output is the same shape on both (median 3,461 against
+  2,983 tokens, draft acceptance 59% against 58%), and the thinking budget ran out less often on 0.2.48 (10 in 64
+  narrator calls). storyai's narrator system prompt was the same in both runs (its 6,510-token form first showed on
+  e2 on 2026-12-22 19:53, 32 calls). What changed: the engine's arithmetic (0.2.48's default-on speed switches) and
+  Qwen4's wrap-up text when the budget runs out (`...time to give my answer.</think>`, no line break). 13 turns is a
+  small sample. The trace does not say which sampling a request ran with (an opt-in field would be a fork change).
+- **Checks reuse almost nothing (1.2%).** The shape engine checkpoints the end of a system message only from its
+  second read and only 2,048 tokens or more past the template's header; a message boundary only 8,192 tokens or more
+  in. storyai's checks are about 2,000-2,400 tokens in all, so no checkpoint is left where their shared part ends.
+  `m_checkpin.py` (6 checks a turn sharing about 2,000 tokens, `strata_format_position` "end"): 0 of 18 reused
+  anything; with the shared part pinned (`strata_prefix` `{"message": 1, "chars": len(situation)}`) the other checks
+  reused 94% (1,794 of 1,900) and took 0.33 s instead of 0.60 s. Pins outlived the next run's other calls. On e2 the
+  checks' reuse was low as well (side 4-5%, narrator-session checks 15%, from a few calls).
+- **The narrator's first call of a turn reuses 6,510.** The same on e2: 416 of 585 first-of-turn calls reused about
+  6,480 (median 6,476); on 0.2.48 the median is 6,510, and calls right after a narrator call reuse more than on e2
+  (median 12,676 against 11,884). The turn's prompt differs from the last one right after the system message, so the
+  system message's checkpoint is all any cache can give; first calls whose prompt allowed more resumed (10,970,
+  13,878). Not an eviction and not streaming.
+- **Also seen.** 0.2.48's launcher adds `--prompt-cache-spread` (keep checkpoints spread back from one conversation's
+  end) where e2 dropped the least recently used. Its rule assumes one growing conversation sorted by length; the solo
+  path's 6 checkpoints mix storyai's prompts in the order they were saved. Unconfirmed static analysis: no A/B yet
+  (`"prompt_cache_spread": false` in the config turns it off). The RAM cache holds 8 GB, about 19 narrator-sized
+  conversations (64 places); 208 were pushed out of RAM in the run, 31 went to the disk tier, none were read back.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.
