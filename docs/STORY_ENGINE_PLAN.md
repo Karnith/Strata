@@ -1473,6 +1473,74 @@ Its `main` is merged into this branch, which already holds all the fork's 0.2.35
   - `docker-compose.qwen4main.yml` and `Containerfile.qwen4main` still name the two removed switches. They change
     with the 0.2.47 image; until then they describe image e2, which reads them.
 
+### Qwen4 on 0.2.48 against image e2 (branch `local-flash-next-main`, 2026-12-31)
+
+Upstream 0.2.48 (engine 0.1.100) is merged on top of 0.2.47 (6a3cc80a4). The test runs in its own container,
+`strata_qwen4_0248` on port 8093, with its own volume `strata-qwen4-0248-data` (its own 5.2 GB dense conversion; the
+model files are links into llm-models). Image e2 (`strata_qwen4_main`, 0.2.35) stays as it is, the backup that is known to
+work. One container on the card at a time. All numbers: RTX 4090, WSL2 (52 GB), the same day, `docker/local/tests/`.
+
+- **The whole check** at bcea39743: every failure is upstream's. The 72 failing Python ids and the 4 snapshot ones were
+  run again on plain main (0ad1f3d24) and on ours: 71 fail on both, 1 passes alone on both (order). The host code is
+  identical to main (48 failures there, no browser, no Harness). cmake, docs (7/7) and app-gate (7/7) pass. Upstream's
+  `serve/test_vision_workdir.py` still hangs on both.
+- **e2 twice and 0.2.48** (`run_set.sh`: m_mix, m_narr, m_slots, m_dstep). e2's two runs agree, so the differences are
+  not noise.
+
+  | | e2, run A / B | 0.2.48 as shipped | 0.2.48, `STRATA_MTP_2TIER_VOCAB=0` |
+  |---|---|---|---|
+  | m_mix prompt reading | 24.6 / 24.0 s | 22.3 s | 22.3 s |
+  | m_mix cached | 44% | 39% | 39% |
+  | 19,567-token read beside a reply, first token | 5.39, 5.09 / 5.11, 5.11 s | 4.43, 4.18 s | 4.71, 4.70 s |
+  | 1 at once (round 1 / 2) | 163, 167 / 162, 170 tok/s | 135, 156 | 187, 201 |
+  | 2 at once | 209, 243 / 212, 232 | 164, 179 | 231, 256 |
+  | 4 at once | 279, 296 / 266, 315 | 262, 292 | 312, 342 |
+
+  - **The slower writing comes from one default.** On this card (sm_89) 0.2.48 turns on 38 speed switches; one of them,
+    `STRATA_MTP_2TIER_VOCAB` (a two-tier draft vocabulary), costs about 20% with four slots and batch drafting here.
+    Off, 0.2.48 writes faster than e2 at every load. Drafting is checked against the model, so the text is the same.
+  - **Fewer cached tokens:** 0.2.48 gives a new system prompt its checkpoint from its second read on (upstream S2), so
+    the second call of a new prompt reads it again (m_mix turn 1, m_pinlock's unpinned second ask). Prompt reading is
+    still faster in all.
+- **Experts on the card: 8,710 against e2's 9,428.** 0.2.48 keeps 512 MiB free for the slots' KV to grow (#10669,
+  written for Windows' driver) and prices the draft head at 244 MiB (e2: 23), so 1.36 GB stayed unused.
+  `vram-reserve-mib=100` (default 700) brings 9,131 back and still leaves 760 MiB free (e2: about 850). Writing is the
+  same (204 tok/s alone, 339 at four in round 2); the long reply beside the 19.6k read took 11.7 / 12.0 s against
+  13.7 / 14.4 s at 700. The rest has no setting.
+- **Yield 512 against 1,024:** 512 makes the 19.6k read 0.7-0.9 s slower to its first token (5.37-5.61 s against 4.70 s)
+  for a slightly shorter longest pause (0.27-0.36 s against 0.34-0.38 s). 1,024 stays.
+- **`prompt-cache-root`:** 0.2.48's launcher drops `--set prompt-cache-root` (the engine reads it but its `--help` does
+  not list it). The engine's default is 2,048 tokens. On 0.2.35, 1,024 was no faster. Left out.
+- **Pins (`m_pinlock.py`):** as e2 with its pin switch: the last 5 pinned kept (1,647 cached each), the first 3 gone.
+- **Logprobs on batch slots (`STRATA_BT_LOGPROBS`, the fork's):** works; every logprob is its token's top pick
+  (300 of 300, 292 of 293).
+- **llguidance** (upstream's token masks; not in upstream's published image; image `0.2.48-fork-g1-llg`). `m_json.py`:
+  without it 47 of 48 answers valid (one 502); with it 24 of 24, and faster once warm: 0.63 s a call alone (0.91-0.96
+  without), 1.72 s at four (2.95-3.09). Plain text is not slower (344 tok/s at four). The first run after a start was
+  slower (1.08 s a call). A small sample.
+- **Pictures.** Upstream's GPU reader is elastic: it borrows 1,528 MiB of experts for each picture call, reloads in
+  0.33-0.40 s, then gives them back; 0 MiB when idle, writing speed unchanged. Each large picture is about 1,000 image
+  tokens. storyaiapp's own pictures (three characters, 1025x1535 and 2564x3840; the world spine 1672x941), with
+  3840x2160 pictures for the ones never seen:
+
+  | Narrator turn, 4 pictures | CPU reader | GPU reader | GPU, pictures in their own message |
+  |---|---|---|---|
+  | First turn (all 4 read) | 18.4 s | 4.4 s | |
+  | The same pictures again | 1.1 s | 1.1-1.8 s | 0.9-1.0 s (9,855 tokens reused) |
+  | A new 4K place picture | 5.4 s | 2.5 s | 2.0 s |
+  | Picture call beside a long reply | first token 8.1 s after it was sent | 5.1 s; the reply never paused | |
+
+  The engine knows a picture it has read (by key), so the same picture is not read again. Its prompt is reused only
+  up to the last checkpoint: pictures in their own message, before the story, end on one, so the next turn reuses them.
+  A map needs more detail than 1,024 tokens a picture (a 4K map is read at about 1,350x760); `--vision-tokens` raises
+  that, at a longer first read. Not measured: there is no map yet.
+- **Memory.** A start fills the VM's file cache (the launcher checks all 22.6 GB of model files) and the parked
+  conversations grow up to 8 GB; with the VM's 52 GB limit, Windows fell under 2 GB free twice and the watchdog stopped
+  the test scripts. Clearing the VM's clean cache before and after each start (`vm/drop_cache.sh`, the user's OK) keeps
+  Windows at 6-15 GB free through the start and 12+ GB in the runs. The first request after it is slower once (137 tok/s).
+- **`strata monitor` in the container** needs the key: 0.2.48's Docker start keeps it out of the preset. The compose
+  file now gives the container `STRATA_API_KEY`, so `podman exec -it strata_qwen4_0248 strata monitor` works again.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.

@@ -3,6 +3,9 @@ narrator stay accurate). Neutral pictures made here (shapes on colour, PNG, no o
   1. narrator with pictures, 5 turns: a long system prompt, then 3 character pictures and 1 place picture at the start of
      the user message, then the story so far (it grows each turn). Turn 3 swaps the place picture for a new one.
   2. the same turns without pictures, so the pictures' own tokens and time show.
+  2b. the pictures in a message of their own before the story (the same pictures every turn, as storyai sends the
+     world spine, the characters and a map): a checkpoint at that message's end lets the next turn reuse the pictures'
+     prompt too, not only their encoding.
   3. a long streamed text reply; 3 s in, a narrator call with 2 pictures never seen before: the reply's longest pause
      while the pictures are read, and that call's first token.
     python3 -I m_pics.py BASE_URL ENV_FILE TAG [SIZE]      SIZE: 512 (square) or WxH, e.g. 3840x2160 (4K, as storyai may send)
@@ -128,6 +131,14 @@ def narr(t, place, chars, story_turn):
     return [{"role": "system", "content": NARR_SYS}, {"role": "user", "content": parts}]
 
 
+def narr_own(t, place, chars, story_turn):
+    story = "\n".join(STORY[:story_turn + 1])
+    pics = [{"type": "text", "text": "Reference pictures. Characters:"}] + [img(c) for c in chars] + \
+           [{"type": "text", "text": "Place:"}, img(place)]
+    return [{"role": "system", "content": NARR_SYS}, {"role": "user", "content": pics},
+            {"role": "user", "content": f"Story so far:\n{story}\n\nOpen scene {t + 1} in one sentence."}]
+
+
 def narr_text(t, story_turn):
     story = "\n".join(STORY[:story_turn + 1])
     return [{"role": "system", "content": NARR_SYS},
@@ -166,6 +177,9 @@ for t in range(5):
     show(f"narrator+pictures turn {t}{' (new place picture)' if t == 3 else ''}", call(narr(t, places[1 if t >= 3 else 0], chars, t)))
 for t in range(5):
     show(f"narrator text-only turn {t}", call(narr_text(t, t)))
+for t in range(5):
+    show(f"narrator pictures in own message turn {t}{' (new place picture)' if t == 3 else ''}",
+         call(narr_own(t, places[1 if t >= 3 else 0], chars, t + 5)))
 
 long_out, read_out = {}, {}
 long_msgs = [{"role": "user", "content": "Write a long, calm story of about 1,200 words about a river ferry over one day."}]
