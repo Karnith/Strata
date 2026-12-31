@@ -10,8 +10,10 @@ mkdir -p "$O"
 export MSYS_NO_PATHCONV=1
 PY=docker.io/library/python:3.12-slim
 NODE=docker.io/library/node:24-bookworm
+# ONLY="pytests2 pyserve0 ..." runs just those (e.g. the shards a stop cut short); empty: all of them.
 run() {   # image name script args...
   local img=$1 name=$2; shift 2
+  if [ -n "${ONLY:-}" ]; then case " $ONLY " in *" $name "*) ;; *) return 0;; esac; fi
   timeout 5400 podman run --rm --name "chk-$name" -v d:/Strata:/src:ro -v "$C:/chk:ro" -v "$O:/out" "$img" \
     sh -c "sed 's/\r\$//' /chk/$1 > /tmp/s.sh && sh /tmp/s.sh $2 $3 $4 $5" > "$O/run-$name.txt" 2>&1
   echo "[$(date +%H:%M:%S)] $name done: $(tail -1 "$O/run-$name.txt")"
