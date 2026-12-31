@@ -1,4 +1,5 @@
-# LOCAL ADDITION (not upstream). The story-engine fork's Qwen4 image on 0.2.35's main engine (docker-compose.qwen4main.yml):
+# LOCAL ADDITION (not upstream). The story-engine fork's Qwen4 image on 0.2.47's main engine (docker-compose.qwen4-0247.yml;
+# image e2 on 0.2.35, docker-compose.qwen4main.yml, is built from branch local-qwen4-main):
 # Strata's published image, jsonschema (as Containerfile.jsonschema adds it), and the fork's changed server files on top
 # (docs/STORY_ENGINE_PLAN.md, "Qwen4 on the main engine"). Built from the repository root;
 # Containerfile.qwen4main.dockerignore sends only the files copied below, so .env and the rest of the tree never reach
@@ -9,16 +10,18 @@
 # 0.2.34 retired strata-q4-lite: every Qwen4-35B-A3B tier runs on the main `strata` engine (the dense half converted
 # once at install, the routed experts read in place from the .strata file). The fork's q4-lite engine and its switches
 # (STRATA_Q4_*) are not here; docker/local/Containerfile.qwen4 stays the p29 recipe. The image carries the fork's build of
-# the main engine for Qwen4 instead (docker/local/build-q4main.sh, below), with two opt-in switches: STRATA_BT_LOGPROBS
-# and STRATA_CACHE_ROOT_PAST_LEAD (engine/src/program/generate.cpp). With both off it runs as the published engine.
+# the main engine for Qwen4 instead (docker/local/build-q4main.sh, below), with one opt-in switch: STRATA_BT_LOGPROBS
+# (engine/src/program/generate.cpp). With it off it runs as the published engine. 0.2.47 does the fork's other two
+# engine switches its own way (pinned conversations leave, #2255; the root after Qwen4's header turn, S2 / #12162), so
+# STRATA_CACHE_PIN_EVICT and STRATA_CACHE_ROOT_PAST_LEAD are gone.
 #
 # The copied files replace the image's own. They must come from the same Strata version as BASE: every other file of
-# terminal/serve is the image's. BASE is the published ghcr.io/niko1221/strata:0.2.35-cuda13 (built 2026-12-19 14:25 UTC),
-# named by its digest. Its 225 Python files under serve, strata_control and strata_cli are v0.2.35's (commit 1503ce9f3),
-# byte for byte; its engine is 0.1.84 (build debef41f5c88, the 0.2.34 release commit). The check below stops a build
-# whose base does not hold v0.2.35's server.py.
-ARG BASE=ghcr.io/niko1221/strata@sha256:46dacd9f5ddd0c6057744243276d88161e27ae6be406eed9cc08e81e4d3b7836
-ARG BASE_SERVER_SHA256=6b35395723dfd50ede359d2fce4d7ca93495c8e5b4b893f2b28d34ddaf4fd863
+# terminal/serve is the image's. BASE is the published ghcr.io/niko1221/strata:0.2.47-cuda13 (built 2026-12-30 15:24 UTC),
+# named by its digest. Its 245 Python files under serve, strata_control and strata_cli are v0.2.47's (commit 03bfd7fa6),
+# byte for byte (checked 2026-12-31); its q4_lite engine is 0.1.99 (window 128, kqp_fix 1). The check below stops a build
+# whose base does not hold v0.2.47's server.py.
+ARG BASE=ghcr.io/niko1221/strata@sha256:3e046a99994c3cf5f7d198845f3abec5b8e49ff4e9f2b2a56cb74f3dcd533f69
+ARG BASE_SERVER_SHA256=c7d130c729186f76d8709c68cf5e89c3360d5f33cfa359f6fbc8933385b6822d
 ARG PYTHON_IMAGE=python:3.12-slim
 
 FROM ${PYTHON_IMAGE} AS jsonschema-deps
@@ -27,14 +30,14 @@ RUN pip install --no-cache-dir --only-binary=:all: --target /deps "jsonschema>=4
 FROM ${BASE}
 ARG BASE_SERVER_SHA256
 RUN echo "${BASE_SERVER_SHA256}  /opt/strata/terminal/serve/server.py" | sha256sum -c - \
- || { echo "the base image's serve/server.py is not v0.2.35's: the fork's server files would not match it" >&2; exit 1; }
+ || { echo "the base image's serve/server.py is not v0.2.47's: the fork's server files would not match it" >&2; exit 1; }
 COPY --from=jsonschema-deps /deps /tmp/jsonschema-deps
 RUN P=/opt/strata/terminal/python/bin/python3 \
  && S=$($P -c "import sysconfig; print(sysconfig.get_paths()['purelib'])") \
  && cp -a /tmp/jsonschema-deps/. "$S"/ && rm -rf /tmp/jsonschema-deps \
  && $P -c "import importlib.metadata as m, jsonschema, referencing, rpds; print('jsonschema', m.version('jsonschema'))"
 
-# The fork's server on 0.2.35 (STRATA_SLOT_TRACE, strata_session, strata_priority, strata_error_text, strata_value_probs,
+# The fork's server on 0.2.47 (STRATA_SLOT_TRACE, strata_session, strata_priority, strata_error_text, strata_value_probs,
 # strata_constrained, strata_format_position in structured.py, strata_keep_tools, strata_thinking; value probabilities
 # and the choice fields also change server_parts/openai_api.py; q4_logprobs.py holds the gate for logprobs on BT lines).
 # Line endings as the image's own (a Windows checkout has CRLF), and an import of the server so a broken file fails the

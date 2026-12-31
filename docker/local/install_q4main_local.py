@@ -66,7 +66,12 @@ def main(program: Path, build_record: Path, components: Path) -> None:
     if said != f"{PROGRAM} {version}":
         sys.exit(f"{program} --version says {said!r}")
     published_build = json.loads((base.root / "BUILD.json").read_text(encoding="utf-8"))
-    (stage / "BUILD.json").write_text(json.dumps({**published_build, "version": version, "source": "docker/local/build-q4main.sh",
+    # since 0.2.47 the Control reads these to keep KQP and parallel slots on: the fork's program must be built as the published one
+    for key in ("verify_max_t", "kv_stream_chunk_guard", "kqp_fix"):
+        if key in published_build and build.get(key) != published_build[key]:
+            sys.exit(f"{key}: the fork's build has {build.get(key)!r}, the published package {published_build[key]!r}")
+    (stage / "BUILD.json").write_text(json.dumps({**published_build, **{k: build[k] for k in ("verify_max_t", "kv_stream_chunk_guard", "kqp_fix") if k in build},
+                                                  "version": version, "source": "docker/local/build-q4main.sh",
                                                   "archs": str(build["arch"]), "cuda": build.get("cuda"), "fork": True}) + "\n",
                                       encoding="utf-8")
     entries = [{"path": e["path"], "sha256": sha256(stage / e["path"]), "bytes": (stage / e["path"]).stat().st_size}
