@@ -1580,6 +1580,36 @@ storyai's run (73 calls valid, 205-230 tok/s writing) raised three questions. Re
   (`"prompt_cache_spread": false` in the config turns it off). The RAM cache holds 8 GB, about 19 narrator-sized
   conversations (64 places); 208 were pushed out of RAM in the run, 31 went to the disk tier, none were read back.
 
+**storyai's answers, and the server's side of them (2026-12-31, later).** On 30-odd turns the repeats held: 67
+redrafts for repeating in 43 turns on 0.2.48 (2 turns failed) against 8 in 32 on 0.2.35, with the same script and
+narrator code. Their refused drafts copy whole sentences (median 3). Thinking that hit the budget is not the cause
+(refused 71% against 67%). Read and measured here:
+
+- **Two more server changes checked, neither is the cause.** Qwen4's card sampling is the same in both versions, and
+  both servers' configs name the same family (`qwen4exp_q4_lite`). 0.2.48 no longer raises presence_penalty to 1.5
+  for Qwen4 when it catches the thinking looping (#9197; temperature is still raised to 1.0), but that rescue fired
+  0 times in either server's whole log. Since the last start the server noted only routine things: 54 thinking
+  wrap-ups, 10 "thinking limited", 2 replies cut while thinking; no draft downgrade and no loop rescue.
+- **storyai's 98 narrator calls matched to the trace** (`vm/narr_calls.sh` and `narr_match.py`; the log keeps no
+  reply ids, so by completion tokens within 15 minutes): all 89 calls with a token count matched, 0-18 s apart. Every
+  narrator call resumed from a checkpoint (at least the 6,510-token system message). Refused for repeating: 68% of the
+  calls that resumed 7,000 or more, 65% of those that resumed only the system message. Refused and accepted drafts
+  had the same draft acceptance (55-57%) and first-token time; refused ones had longer prompts (median 13,627 against
+  10,372) because each redraft carries the drafts before it. Nothing in the trace tells a refused draft from a kept one.
+- **One pin or several (storyai's issue 075).** The live state keeps one pinned prefix: a new pin replaces the old.
+  Each parked conversation keeps its own pinned checkpoint; when room is needed the unpinned leave first, then the
+  older pinned ones, and only the newest pinned conversation is protected (upstream #2255; the fork's
+  `STRATA_CACHE_PIN_EVICT` went with 0.2.47). `m_checkpin.py` modes `own` and `storypins`, storyai's layout (a
+  two-sentence system message, the situation as its own message, `{"messages": 2}`): the other checks reused 94%
+  (1,900 of 2,015, 0.26 s) alone, and 94% (1,901 of 2,016, 0.30 s) with two other conversations pinning their own
+  6,500- and 3,000-token system messages between the checks of each turn. Those two kept their pins as well (only
+  their first reads reused nothing). So the checks and the story calls can both pin.
+- **Still open: the repeats.** What is left is the engine itself (0.2.35's against 0.2.48's) or the narrator's inputs
+  (its state block is built from checks, which now run with llguidance on). The way to
+  tell them apart is the same narrator requests on both servers: storyai keeps one run's narrator requests on its
+  own side, sends each a few times to 0.2.48 and to e2 (a container swap, the user's OK), and scores them with its own
+  repetition check. More repeats from e2 on the same requests, or none, says which side it is.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.

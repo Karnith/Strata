@@ -6,7 +6,13 @@ TURNS turns with a new situation each.  Twice: without a pin, then with the shar
 (strata_prefix {"message": 1, "chars": len(situation)}: the system message and the situation), on new situations.
   Printed per mode: the first check of a turn and the other checks: prompt tokens and cached tokens (mean), the cached
   share, and how many reused nothing.  Counts and times only; neutral text.
-    [M_CHECKPIN_MODES=nopin,pinned] python3 -I m_checkpin.py BASE_URL ENV_FILE TAG [TURNS]   (an error prints its status and the server's message)
+  storyai's own layout (its answer, 2026-12-31): a two-sentence system message, the situation (about 2,000 tokens) as its
+  own user message, the question as the next one, the schema at the end; pinned with strata_prefix {"messages": 2}.
+    own        that layout, pinned, the unrelated call between turns
+    storypins  that layout, pinned, and inside each turn two other conversations that pin their own long system
+               message (about 6,500 and 3,000 tokens, as the narrator and her mind do): checks 1-2, the narrator-like
+               call, checks 3-4, the mind-like call, checks 5-6.  Is the checks' pin still there after them?
+    [M_CHECKPIN_MODES=nopin,pinned,own,storypins] python3 -I m_checkpin.py BASE_URL ENV_FILE TAG [TURNS]   (an error prints its status and the server's message)
 """
 import json
 import os
@@ -40,8 +46,8 @@ QUESTIONS = [
 ]
 
 
-def call(messages, schema=None, pin=None):
-    b = {"model": "m", "messages": messages, "max_tokens": 160, "temperature": 0.7, "stream": False, "reasoning_effort": "none"}
+def call(messages, schema=None, pin=None, max_tokens=240):
+    b = {"model": "m", "messages": messages, "max_tokens": max_tokens, "temperature": 0.7, "stream": False, "reasoning_effort": "none"}
     if schema:
         b["response_format"] = {"type": "json_schema", "json_schema": {"name": "check", "strict": True, "schema": {
             "type": "object", "additionalProperties": False, "required": list(schema), "properties": schema}}}
@@ -87,9 +93,48 @@ def mode(name, pinned, seed0):
     print(f"{tag} {name}: {line('first checks', first)} | {line('other checks', rest)} | errors {errors}", flush=True)
 
 
+SHORT_SYSTEM = "You check a story's state. Answer in JSON only."
+NARRATOR_LIKE = "You narrate a story about orchards. Its desk and scene follow.\n" + lines("Desk", 230, 11)
+MIND_LIKE = "You are a character's mind in a story about orchards. What she knows follows.\n" + lines("Known", 105, 13)
+
+
+def other(system, seed):
+    """Another conversation that pins its own system message (the narrator, her mind)."""
+    return call([{"role": "system", "content": system},
+                 {"role": "user", "content": lines("Now", 12, seed) + "\n\nWrite one sentence."}], pin={"messages": 1}, max_tokens=40)
+
+
+def own_layout(name, seed0, story_pins):
+    first, rest, others, errors = [], [], [], 0
+    for t in range(turns):
+        situation = "The passage:\n" + lines("Line", 70, seed0 + t)
+        for q, (question, schema) in enumerate(QUESTIONS):
+            if story_pins and q in (2, 4):
+                others.append(other(NARRATOR_LIKE if q == 2 else MIND_LIKE, seed0 + 10 * t + q))
+            r = call([{"role": "system", "content": SHORT_SYSTEM}, {"role": "user", "content": situation},
+                      {"role": "user", "content": "Question: " + question}], schema, {"messages": 2})
+            errors += "error" in r
+            (first if q == 0 else rest).append(r)
+        if not story_pins:
+            call([{"role": "system", "content": "You write one plain sentence."},
+                  {"role": "user", "content": lines("Note", 90, seed0 + 50 + t) + "\n\nSum it up in one sentence."}])
+
+    def line(label, rows):
+        p = sum(r["prompt"] for r in rows) / max(1, len(rows))
+        c = sum(r["cached"] for r in rows) / max(1, len(rows))
+        return (f"{label} {len(rows)}: prompt {p:.0f} cached {c:.0f} ({100 * c / max(1, p):.0f}%) reused none "
+                f"{sum(1 for r in rows if not r['cached'])}, wall {sum(r['wall'] for r in rows) / max(1, len(rows)):.2f} s")
+    extra = f" | {line('pinned others', others)}" if others else ""
+    print(f"{tag} {name}: {line('first checks', first)} | {line('other checks', rest)}{extra} | errors {errors}", flush=True)
+
+
 print(f"m_checkpin {tag}: {turns} turns x {len(QUESTIONS)} checks", flush=True)
 modes = os.environ.get("M_CHECKPIN_MODES", "nopin,pinned").split(",")      # M_CHECKPIN_MODES=pinned: only the pinned turns
 if "nopin" in modes:
     mode("no pin", False, 100)
 if "pinned" in modes:
     mode("pinned", True, 200)
+if "own" in modes:
+    own_layout("own layout, pinned", 300, False)
+if "storypins" in modes:
+    own_layout("own layout, pinned, two other pins inside each turn", 400, True)
