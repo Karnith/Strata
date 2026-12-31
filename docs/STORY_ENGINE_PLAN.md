@@ -1452,7 +1452,11 @@ Its `main` is merged into this branch, which already holds all the fork's 0.2.35
   measured at 1,024 on 0.2.35, so both are measured again. The Flash-Next test runs on the same image.
 - **Before it serves** (when the card, RAM and CPU are free): the engine build, the whole check, storyaiapp's call
   shapes (`m_mix.py` with and without `prompt-cache-root=1024`, `m_narr.py`, `m_slots.py`, `m_dstep.py` at 512 and
-  1,024, `m_pinlock.py` with upstream's eviction), then a storyaiapp run. Flash-Next: 0.2.47 against strata_latest.
+  1,024, `m_pinlock.py` with upstream's eviction), then a storyaiapp run.
+  - Qwen4: image e2 (0.2.35) and the 0.2.47 image on the same day, in the order e2, 0.2.47, e2. If the two e2 runs
+    differ, that much of any difference is noise. The e2 numbers above (2026-12-19) are from before a VM restart.
+  - Flash-Next, three points: strata_latest (0.2.13), the test container on image e2 (0.2.35) before it moves to
+    the new image, then 0.2.47. That shows which version brought any change.
 - **The merge (2026-12-30), not built or run yet.** The six files are resolved as planned. Only the server tests that
   cover the merged parts were run (25 files in `terminal/serve`: 443 passed, 3 skipped); the whole check waits for
   the build. What the merge changed for storyaiapp:
