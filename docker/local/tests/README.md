@@ -1,0 +1,49 @@
+# Local test scripts (not upstream)
+
+The fork's own measurements for the story engine and the Flash-Next test. They used to live in a session scratchpad,
+which is wiped whenever the WSL VM crashes or restarts. They were recovered from the session transcript on
+2026-12-30 and live here now. Every script uses neutral text and prints counts, times and short fixed answers only. A
+script reads the API key from the `.env` file it is given and never prints it.
+
+## Requests to a server (run from WSL Ubuntu)
+
+    python3 -I docker/local/tests/m_slots.py http://10.89.5.1:8091 /mnt/d/Strata/.env TAG
+
+| Script | What it measures |
+|---|---|
+| `m_mix.py` | storyaiapp's call shapes, one call at a time over several turns: cached tokens and prompt reading per kind |
+| `m_narr.py` | The narrator's calls within one turn (draft, reserve draft, retry, repair, another last message), with and without a pin |
+| `m_slots.py` | 1 to 4 requests at once, 500 tokens each: tok/s in all and each, first token |
+| `m_dstep.py` | How long a streamed reply pauses while a fresh 16k-token prompt is read beside it |
+| `m_pinlock.py` | Many pinned conversations against the conversation cache's places |
+| `m_cache.py` | One long shared system brief and different short questions: serial, then three at once |
+| `m_vp.py` | `strata_value_probs` in batch slots beside a long plain request |
+| `m_lpcheck.py` | Checks a temperature-0 run's logprobs (every token its row's top pick). It read `m_bench.py`'s output; `m_bench.py` was lost and has to be written again before this is used |
+
+`../flashnext_measure.py` is the Flash-Next comparison (speed, answers, prompt reading, thinking).
+
+## Reading the VM (`vm/`)
+
+    MSYS_NO_PATHCONV=1 wsl -d podman-machine-default -u root -- sh /mnt/d/Strata/docker/local/tests/vm/m_cc.sh
+
+These only read logs and volume files, except `fn_link.sh` and `fn_vol.sh`. Those made the Flash-Next test's hard
+links and volume once (2026-12-19), and each stops if its work is already there.
+
+| Script | What it does |
+|---|---|
+| `m_cc.sh` | strata_qwen4_main's conversation cache since the engine's start: parks, refusals, evictions, pinned ones that left |
+| `m_start.sh` | strata_qwen4_main's engine start: the INFO switches, batch drafting, the engine path (check `-local`) |
+| `m_run2.sh` | A storyaiapp run's trace lines after the last test request: reuse, drafts, slot waits |
+| `m_persist.sh` | Which `--set` values strata_qwen4_main's volume preset keeps |
+| `m_ready.sh` | Waits until strata_qwen4_main answers a request |
+| `fn_base.sh` | Lists strata-data's prepared Flash-Next files (sizes, times, inodes, links) and the run config's hash. Compare with `strata-data-baseline-2026-12-19.txt`: only the five big files' link count (2) and the disk's device number may differ |
+| `fn_peek.sh`, `fn_link.sh`, `fn_vol.sh` | How the Flash-Next test's links and volume were made |
+
+## The whole check in containers (`check/`)
+
+    docker/local/tests/check/run_all.sh COMMIT
+
+Runs tools/check's Python, snapshot, host and CPU CMake steps in Linux containers, sharded, on a clone at COMMIT; the
+logs go to `C:/Users/Tyr/strata-check-out`. docs and app-gate run on Windows (`python tools/check --only docs,app-gate`).
+`cuda_compile.sh` is the cuda-compile step for sm_89 in the CUDA 13 build image. All of them use the card, RAM and CPU
+heavily: only when nothing else needs them.

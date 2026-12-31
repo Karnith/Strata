@@ -1,0 +1,33 @@
+# strata-data's prepared Flash-Next files on 2026-12-19, before the hard links into llm-models (vm/fn_base.sh).
+# Columns: type size mtime inode links path. After the links only the five big files' link count is 2.
+device strata-data 2096 llm-models 2096
+d 4096 1794530770.6792313460 359094 4 Strata-data/mtp
+f 7514 1791491787.0358737740 359109 1 Strata-data/mtp/mtp-inventory.json
+f 2437 1791491787.0360239330 359110 1 Strata-data/mtp/mtp-inventory.md
+f 11643 1791492054.7761271190 359143 1 Strata-data/mtp/mtp-manifest.json
+f 889017216 1791492158.3268949280 359160 1 Strata-data/mtp/mtp-q2_0.gguf
+f 3589 1791492158.3273178020 359161 1 Strata-data/mtp/mtp-q2_0.gguf.report.json
+d 4096 1791492161.0380834280 359162 2 Strata-data/mtp/rt
+f 116099072 1791492161.0186687010 359164 1 Strata-data/mtp/rt/dense.bin
+f 1851 1791492161.0207935930 359165 1 Strata-data/mtp/rt/dense.txt
+f 425196 1791492161.0497322640 359166 1 Strata-data/mtp/rt/draft_vocab.bin
+f 707788800 1791492159.2540954450 359163 1 Strata-data/mtp/rt/experts.bin
+d 4096 1794530777.3505853430 359111 2 Strata-data/mtp/tensors
+d 4096 1794530770.6710456360 366939 3 Strata-data/packs
+d 4096 1791491749.2601041010 359095 3 Strata-data/packs/iq3_xxs
+f 310 1791491610.6900668560 359108 1 Strata-data/packs/iq3_xxs/conversions.json
+f 1538035200 1791491610.6813676920 359106 1 Strata-data/packs/iq3_xxs/dense.bin
+f 42912972800 1791491748.9422372370 359097 1 Strata-data/packs/iq3_xxs/experts.bin
+f 377 1791491749.2601041010 359098 1 Strata-data/packs/iq3_xxs/experts.bin.src.json
+f 93687 1791491610.6897154570 359107 1 Strata-data/packs/iq3_xxs/index.txt
+f 3296 1791491610.7185538190 359096 1 Strata-data/packs/iq3_xxs/native_experts.txt
+d 4096 1791491605.4914334890 359099 2 Strata-data/packs/iq3_xxs/tokenizer
+f 9993 1791491605.4963765640 359104 1 Strata-data/packs/iq3_xxs/tokenizer/chat_template.jinja
+f 3353258 1791491605.3671236880 359101 1 Strata-data/packs/iq3_xxs/tokenizer/merges.txt
+f 744960 1791491605.3845191900 359102 1 Strata-data/packs/iq3_xxs/tokenizer/token_type.json
+f 541 1791491605.3852637540 359103 1 Strata-data/packs/iq3_xxs/tokenizer/tokenizer.json
+f 5737005 1791491605.2933147440 359100 1 Strata-data/packs/iq3_xxs/tokenizer/vocab.json
+tensors: 32 files, 5214306570 bytes, newest 1795482944.7834079590
+dirs: Strata-data Strata-data/dflash2 Strata-data/models Strata-data/mtp Strata-data/packs 
+444794977049627a2d1e23e07e842fd0c5fd44328aeb6607a65640a93ffc819c  install/strata-iq3_xxs.json
+1460 1795482945 install/strata-iq3_xxs.json
