@@ -1420,10 +1420,39 @@ message mark and batch drafting were already in 0.2.13; `prefill-yield-tokens` i
   experts (setup's 13.7 KB per token, int8; not measured). Setup never turns it on under WSL ("the NVIDIA driver
   pins only about 1 GB there", docs/DETAILS.md), and Podman's containers run inside WSL2. So it is off in both
   containers. NVIDIA's CUDA on WSL guide lists pinned memory as limited and gives no number.
-  `docker/local/pin_test.py` measures the number on this PC: it pins 1 GiB blocks both ways the engine can, up to
-  16 GiB, and times copies to the card from pinned and from normal RAM. If several GB pin, KV streaming could be
-  tried as a fork opt-in.
-- **Not measured yet.** storyai was using the card when this was set up.
+  `docker/local/pin_test.py` was written to measure the number on this PC. It was never run: KV streaming needs the
+  whole conversation memory pinned, WSL does not allow that, and no setting raises the limit (it sits in the
+  Windows side, dxgkrnl and WDDM). KV streaming is closed here.
+- **Not measured yet.** storyai was using the card when this was set up. The test moves to 0.2.47 (next section).
+
+### Moving to 0.2.47 (branch `local-flash-next-main`, 2026-12-30)
+
+Upstream 0.2.47 (engine 0.1.99, 1,063 commits after 0.2.35) does two of the fork's engine switches its own way.
+Its `main` is merged into this branch, which already holds all the fork's 0.2.35 work and the Flash-Next test.
+`local-qwen4-main` stays at 0.2.35, the way back to image e2.
+
+- **What 0.2.47 already does, so the fork's switch goes:**
+  - `STRATA_CACHE_PIN_EVICT`. Upstream (#2255) keeps only the newest pinned conversation; older pinned ones leave
+    after every unpinned one. Ours let any conversation leave, oldest first. Upstream's keeps pins a little longer.
+  - `STRATA_CACHE_ROOT_PAST_LEAD`. In the Qwen4 build upstream keeps the root at the end of the client's system
+    prompt, after the effort turn the template writes first (S2, #12162). A system prompt now gets its checkpoint
+    from its second read on, so one read once costs nothing. That was the cost that made `prompt-cache-root=1024`
+    no faster on 0.2.35 (config C above), so storyaiapp's question about shorter system prompts is measured again.
+- **What 0.2.47 still lacks, so the fork's change stays:**
+  - `STRATA_BT_LOGPROBS`, logprobs on a batch slot's later tokens. 0.2.47 still answers logprobs with `parallel`
+    only for `max_tokens` 1. Its batch loop now writes a slot's tokens in four places (one in 0.2.35), so the change
+    is ported, not merged.
+  - The server's `strata_*` fields and their modules, the slot trace and the session wait.
+- **Merge conflicts (dry run):** `conversation_cache.hpp` and its test (upstream's taken, the pin switch and its
+  tests go), `generate.cpp` (the two switches go, the logprobs stay), `server.py`, `structured.py`,
+  `settings-register.json`. Every other file merges cleanly.
+- **Image and compose:** the published 0.2.47 CUDA 13 image by its digest as the base; `Containerfile.qwen4main`'s
+  server hash and file list from the merge; the pin and root switches out of `docker-compose.qwen4main.yml`.
+  0.2.47 pauses a long prompt read for the replies every 512 tokens by default in the Qwen4 build; ours was
+  measured at 1,024 on 0.2.35, so both are measured again. The Flash-Next test runs on the same image.
+- **Before it serves** (when the card, RAM and CPU are free): the engine build, the whole check, storyaiapp's call
+  shapes (`m_mix.py` with and without `prompt-cache-root=1024`, `m_narr.py`, `m_slots.py`, `m_dstep.py` at 512 and
+  1,024, `m_pinlock.py` with upstream's eviction), then a storyaiapp run. Flash-Next: 0.2.47 against strata_latest.
 
 ### Later, each only if the numbers ask for it
 
