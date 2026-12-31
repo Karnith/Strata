@@ -1595,7 +1595,8 @@ narrator code. Their refused drafts copy whole sentences (median 3). Thinking th
   narrator call resumed from a checkpoint (at least the 6,510-token system message). Refused for repeating: 68% of the
   calls that resumed 7,000 or more, 65% of those that resumed only the system message. Refused and accepted drafts
   had the same draft acceptance (55-57%) and first-token time; refused ones had longer prompts (median 13,627 against
-  10,372) because each redraft carries the drafts before it. Nothing in the trace tells a refused draft from a kept one.
+  10,372): later turns' prompts are longer (a redraft resends the turn's messages with a few hundred characters of
+  notes at the end, storyai's correction). Nothing in the trace tells a refused draft from a kept one.
 - **One pin or several (storyai's issue 075).** The live state keeps one pinned prefix: a new pin replaces the old.
   Each parked conversation keeps its own pinned checkpoint; when room is needed the unpinned leave first, then the
   older pinned ones, and only the newest pinned conversation is protected (upstream #2255; the fork's
@@ -1609,6 +1610,10 @@ narrator code. Their refused drafts copy whole sentences (median 3). Thinking th
   tell them apart is the same narrator requests on both servers: storyai keeps one run's narrator requests on its
   own side, sends each a few times to 0.2.48 and to e2 (a container swap, the user's OK), and scores them with its own
   repetition check. More repeats from e2 on the same requests, or none, says which side it is.
+  storyai's set: 10 narrator requests from one 8-turn run of the same script (the first drafts of turns 2-8 and 3
+  redrafts), each sent 4 times as captured (streamed, 0.7 / 0.8 / 20, presence 0, effort low, budget 4,096,
+  `strata_prefix {"messages": 3-5}`, no seed), scored by its own check (runs of 12 words shared with the last 5
+  passages). The 0.2.48 half ran first; the e2 window is about 70 minutes (the 40 replays, then 4 live runs of 8 turns).
 
 ### Later, each only if the numbers ask for it
 
