@@ -18,7 +18,8 @@ script reads the API key from the `.env` file it is given and never prints it.
 | `m_pinlock.py` | Many pinned conversations against the conversation cache's places |
 | `m_cache.py` | One long shared system brief and different short questions: serial, then three at once |
 | `m_vp.py` | `strata_value_probs` in batch slots beside a long plain request |
-| `m_lpcheck.py` | Checks a temperature-0 run's logprobs (every token its row's top pick). It read `m_bench.py`'s output; `m_bench.py` was lost and has to be written again before this is used |
+| `m_bench.py` | Logprobs with batch slots: one request, then two together, at temperature 0, with and without logprobs. Writes the JSON `m_lpcheck.py` reads. Written again on 2026-12-31 after the first one was lost: `python3 -I m_bench.py BASE ENV TAG OUT.json` |
+| `m_lpcheck.py` | Checks a temperature-0 run's logprobs (every token its row's top pick) from `m_bench.py`'s JSON: `python3 -I m_lpcheck.py OUT.json` |
 
 `../flashnext_measure.py` is the Flash-Next comparison (speed, answers, prompt reading, thinking).
 
@@ -37,6 +38,9 @@ links and volume once (2026-12-19), and each stops if its work is already there.
 | `m_persist.sh` | Which `--set` values strata_qwen4_main's volume preset keeps |
 | `m_ready.sh` | Waits until strata_qwen4_main answers a request |
 | `fn_base.sh` | Lists strata-data's prepared Flash-Next files (sizes, times, inodes, links) and the run config's hash. Compare with `strata-data-baseline-2026-12-19.txt`: only the five big files' link count (2) and the disk's device number may differ |
+| `mem_settle.sh` | Waits until the VM's available memory settles (three readings 10 s apart within 200 MB) before a model loads. Run it before every start of a Strata container |
+| `q4_vol.sh` | Lists image e2's volume (strata-qwen4-main-data): sizes, inodes, link counts |
+| `q4_0247_vol.sh` | Made the 0.2.47 test volume (strata-qwen4-0247-data) once on 2026-12-31: symlinks to llm-models and e2's small files copied; stops if the volume is not empty |
 | `fn_peek.sh`, `fn_link.sh`, `fn_vol.sh` | How the Flash-Next test's links and volume were made |
 
 ## The whole check in containers (`check/`)

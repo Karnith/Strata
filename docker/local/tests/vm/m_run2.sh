@@ -1,5 +1,6 @@
-D=/var/lib/containers/storage/volumes/strata-qwen4-main-data/_data/state/strata/runtime/launch-docker.server.log
-L=/var/lib/containers/storage/volumes/strata-qwen4-main-data/_data/state/strata/launch/docker.engine.log
+# VOL=<data volume> (default strata-qwen4-main-data, image e2's; strata-qwen4-0247-data for the 0.2.47 test)
+D=/var/lib/containers/storage/volumes/${VOL:-strata-qwen4-main-data}/_data/state/strata/runtime/launch-docker.server.log
+L=/var/lib/containers/storage/volumes/${VOL:-strata-qwen4-main-data}/_data/state/strata/launch/docker.engine.log
 m=$(grep -an 'trace:' $D | grep -a ' out=500 ' | grep -aE ' prompt=[0-9]{1,2} ' | tail -1 | cut -d: -f1)
 tail -n +$((m+1)) $D | grep -a 'trace:' | sed -E 's/.*trace: //' > /tmp/tr.txt
 echo "storyai trace lines after my last slot-test line ($m): $(wc -l < /tmp/tr.txt)"

@@ -1,4 +1,5 @@
-D=/var/lib/containers/storage/volumes/strata-qwen4-main-data/_data
+# VOL=<data volume> (default strata-qwen4-main-data, image e2's; strata-qwen4-0247-data for the 0.2.47 test)
+D=/var/lib/containers/storage/volumes/${VOL:-strata-qwen4-main-data}/_data
 grep -rl "prompt-cache-root" $D --include=*.json 2>/dev/null | head
 for f in $(grep -rl "prompt-cache-root" $D --include=*.json 2>/dev/null | head -3); do echo "== $f"; python3 -c "import json,sys;d=json.load(open(sys.argv[1]));
 def walk(o,p=''):
