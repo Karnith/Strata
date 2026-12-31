@@ -1615,6 +1615,29 @@ narrator code. Their refused drafts copy whole sentences (median 3). Thinking th
   `strata_prefix {"messages": 3-5}`, no seed), scored by its own check (runs of 12 words shared with the last 5
   passages). The 0.2.48 half ran first; the e2 window is about 70 minutes (the 40 replays, then 4 live runs of 8 turns).
 
+### Abliterated Balanced files for a later test (2026-12-31)
+
+The user asked about an abliterated Qwen4 (lower refusals) for storyai. Strata's catalog has abliterated GGUF builds
+(SC117's GSQ-RCO IQ3_XXS and IQ2_S, Abiray's Q4_K_S, AtomicChat's), but each also changes the quantization.
+`SC117/Qwen4-35B-A3B-abliterated-Strata` (Apache-2.0, revision a3abc45b) has abliterated copies of Strata's own
+`.strata` builds, the same size to the byte; its PLE, MTP, Vision and Loop files have the same SHA-256 as Strata's.
+
+- **Both Qwen4 servers run Balanced v2,** not v3: the finish marks in e2's and 0.2.48's volumes record
+  8f2ee55f... (Strata's v2 Balanced, 22,636,199,936 bytes). Strata's v3 (retrained, 2026-12-10, 24,869,666,816 bytes)
+  was never installed here.
+- **Downloaded into `llm-models/Qwen4-35B-A3B/`** under SC117's names, the official files untouched (the user chose
+  both): `Qwen4-35B-A3B-Balanced-abliterated.strata` (v2 base, 22,636,199,936 bytes, SHA-256 36d6f969...) and
+  `Qwen4-35B-A3B-Balanced-v3-abliterated.strata` (v3 base, 24,869,666,816 bytes, 27e89dc8...), both checked against
+  the repo's SHA256SUMS.txt. 21-36 MB/s on one connection (`dl_hf_direct.py`), the VM's file cache flat while it ran.
+- **The maker's numbers (its model card, not ours):** Balanced-v3 against official v3, a top-4096 approximation:
+  KLD 0.0347, the same top token 93.0%, perplexity +0.48%; refusals 3 of 40 with thinking off, 1 of 40 on high. It was
+  checked on the q4-lite engine (0.1.79), which upstream removed in 0.2.34; nobody has run it on the main engine.
+- **Next, in a swap window after the repeat comparison:** a container and volume of its own
+  (strata_qwen4_abl / strata-qwen4-abl-data) from the 0.2.48 image with today's settings; its Balanced link points at
+  the v2-based file first (only the abliteration differs), so its first start converts the dense half from that file.
+  To check then: Strata knows Balanced by size, so it must not call the file broken because its SHA-256 differs (no
+  official finish mark is copied in). The draft head was trained on the original weights; acceptance may drop a little.
+
 ### Later, each only if the numbers ask for it
 
 - Setting a conversation aside on Qwen4 (problem 4): phase 6.
