@@ -1628,6 +1628,10 @@ narrator code. Their refused drafts copy whole sentences (median 3). Thinking th
   waited with nothing new and the narrator filled its length by repeating itself. With the old staging restored on
   0.2.48: 0.43 repetition redrafts a turn against 0.25 on 22 December. storyai now logs each narrator call's
   response id, so a later match against the trace can go by id and time.
+- **Decision (the user, 2026-12-31): storyai stays on 0.2.48.** `strata_qwen4_0248` (image
+  `strata-qwen4-main:0.2.48-fork-g1-llg`, `docker-compose.qwen4-0248.yml`) is storyai's server at 10.89.5.1:8091.
+  e2 (`strata_qwen4_main`, 0.2.35) stays stopped as the way back; old images and e2's volume are kept until the user
+  says otherwise.
 
 ### Abliterated Balanced files for a later test (2026-12-31)
 
