@@ -1623,6 +1623,11 @@ narrator code. Their refused drafts copy whole sentences (median 3). Thinking th
   on that hash, so every run since plays a newly staged world (the narrator's system message grew from 6,476 to
   6,510 tokens, as the trace showed). storyai tests it by restoring the old hash. Nothing more is needed here;
   0.2.48 serves again.
+- **Closed (storyai, 2026-12-31): the cause was its test, not the server.** Its test jumps 13 days ahead with no
+  minds running; in the newly staged world the story's lead stayed unconscious every turn, so each turn the user
+  waited with nothing new and the narrator filled its length by repeating itself. With the old staging restored on
+  0.2.48: 0.43 repetition redrafts a turn against 0.25 on 22 December. storyai now logs each narrator call's
+  response id, so a later match against the trace can go by id and time.
 
 ### Abliterated Balanced files for a later test (2026-12-31)
 
